@@ -218,7 +218,10 @@ async fn metrics(State(st): State<AppState>, headers: HeaderMap) -> Response {
         )
             .into_response();
     }
-    let body = st.metrics.render(st.started_at.elapsed().as_secs_f64());
+    let snap = load_metrics_snapshot(&st).await;
+    let body = st
+        .metrics
+        .render(st.started_at.elapsed().as_secs_f64(), Some(&snap));
     (
         StatusCode::OK,
         [(
@@ -228,4 +231,84 @@ async fn metrics(State(st): State<AppState>, headers: HeaderMap) -> Response {
         body,
     )
         .into_response()
+}
+
+async fn load_metrics_snapshot(st: &AppState) -> crate::metrics::MetricsDbSnapshot {
+    use sqlx::Row;
+
+    let mut snap = crate::metrics::MetricsDbSnapshot {
+        active_connections: i64::try_from(st.hub.get_sessions(None).len()).unwrap_or(0),
+        ..Default::default()
+    };
+
+    if let Ok(row) = sqlx::query(
+        r#"SELECT COUNT(*)::bigint AS total,
+                  COUNT(*) FILTER (WHERE banned = false AND "restrictionReason" IS NULL AND ("expireAt" IS NULL OR "expireAt" > $1))::bigint AS active,
+                  COALESCE(SUM("uploadTraffic"), 0)::bigint AS up,
+                  COALESCE(SUM("downloadTraffic"), 0)::bigint AS down
+           FROM "Client""#,
+    )
+    .bind(crate::db::now())
+    .fetch_one(&st.db)
+    .await
+    {
+        snap.clients_total = row.try_get("total").unwrap_or(0);
+        snap.subscriptions_active = row.try_get("active").unwrap_or(0);
+        snap.traffic_upload_bytes = row.try_get("up").unwrap_or(0);
+        snap.traffic_download_bytes = row.try_get("down").unwrap_or(0);
+    }
+
+    if let Ok(rev) = sqlx::query_scalar::<_, f64>(
+        r#"SELECT COALESCE(SUM(p.price), 0)::double precision
+           FROM "Client" c
+           JOIN "Plan" p ON p.id = c."planId"
+           WHERE c.banned = false"#,
+    )
+    .fetch_one(&st.db)
+    .await
+    {
+        snap.revenue_total = rev;
+    }
+
+    if let Ok(n_rows) = sqlx::query(r#"SELECT id, name, country FROM "Node" WHERE active = true"#)
+        .fetch_all(&st.db)
+        .await
+    {
+        for nr in n_rows {
+            let nid: String = nr.try_get("id").unwrap_or_default();
+            let nname: String = nr.try_get("name").unwrap_or_default();
+            let country: String = nr
+                .try_get::<Option<String>, _>("country")
+                .ok()
+                .flatten()
+                .unwrap_or_default();
+            snap.node_info.push((nid, nname, country));
+        }
+    }
+
+    if let Ok(m_rows) = sqlx::query(
+        r#"SELECT DISTINCT ON ("nodeId") "nodeId", "downloadBps", "uploadBps"
+           FROM "NodeMetric"
+           ORDER BY "nodeId", "recordedAt" DESC"#,
+    )
+    .fetch_all(&st.db)
+    .await
+    {
+        for mr in m_rows {
+            let nid: String = mr.try_get("nodeId").unwrap_or_default();
+            let rx: f64 = mr
+                .try_get::<Option<f64>, _>("downloadBps")
+                .ok()
+                .flatten()
+                .unwrap_or(0.0);
+            let tx: f64 = mr
+                .try_get::<Option<f64>, _>("uploadBps")
+                .ok()
+                .flatten()
+                .unwrap_or(0.0);
+            snap.node_net_bps.push((nid, rx, tx));
+        }
+    }
+
+    snap
 }

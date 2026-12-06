@@ -10,6 +10,18 @@ struct Hist {
     sum_micros: AtomicU64,
 }
 
+#[derive(Debug, Default, Clone)]
+pub struct MetricsDbSnapshot {
+    pub active_connections: i64,
+    pub traffic_upload_bytes: i64,
+    pub traffic_download_bytes: i64,
+    pub clients_total: i64,
+    pub subscriptions_active: i64,
+    pub revenue_total: f64,
+    pub node_info: Vec<(String, String, String)>,
+    pub node_net_bps: Vec<(String, f64, f64)>,
+}
+
 #[derive(Debug, Default)]
 pub struct MetricsRegistry {
     requests_total: DashMap<(String, String, u16), u64>,
@@ -58,7 +70,7 @@ impl MetricsRegistry {
         self.node_mem.insert(node_id.to_string(), mem);
     }
 
-    pub fn render(&self, uptime_secs: f64) -> String {
+    pub fn render(&self, uptime_secs: f64, snap: Option<&MetricsDbSnapshot>) -> String {
         let mut out = String::with_capacity(4096);
         out.push_str("# HELP proxpanel_process_uptime_seconds Process uptime in seconds\n");
         out.push_str("# TYPE proxpanel_process_uptime_seconds gauge\n");
@@ -137,17 +149,82 @@ impl MetricsRegistry {
             ));
         }
 
-        // Declared compatibility metrics (01-data-and-services.md §9)
+        let default_snap = MetricsDbSnapshot::default();
+        let s = snap.unwrap_or(&default_snap);
+
         out.push_str("# HELP proxpanel_active_connections Active proxy connections\n");
         out.push_str("# TYPE proxpanel_active_connections gauge\n");
+        out.push_str(&format!(
+            "proxpanel_active_connections {}\n",
+            s.active_connections.max(0)
+        ));
+
         out.push_str("# HELP proxpanel_traffic_bytes_total Total traffic in bytes\n");
         out.push_str("# TYPE proxpanel_traffic_bytes_total counter\n");
+        out.push_str(&format!(
+            "proxpanel_traffic_bytes_total{{direction=\"upload\"}} {}\n",
+            s.traffic_upload_bytes.max(0)
+        ));
+        out.push_str(&format!(
+            "proxpanel_traffic_bytes_total{{direction=\"download\"}} {}\n",
+            s.traffic_download_bytes.max(0)
+        ));
+
         out.push_str("# HELP proxpanel_clients_total Total active clients\n");
         out.push_str("# TYPE proxpanel_clients_total gauge\n");
+        out.push_str(&format!(
+            "proxpanel_clients_total {}\n",
+            s.clients_total.max(0)
+        ));
+
         out.push_str("# HELP proxpanel_subscriptions_active Active subscriptions\n");
         out.push_str("# TYPE proxpanel_subscriptions_active gauge\n");
+        out.push_str(&format!(
+            "proxpanel_subscriptions_active {}\n",
+            s.subscriptions_active.max(0)
+        ));
+
         out.push_str("# HELP proxpanel_revenue_total Total revenue\n");
         out.push_str("# TYPE proxpanel_revenue_total counter\n");
+        out.push_str(&format!(
+            "proxpanel_revenue_total {:.2}\n",
+            s.revenue_total.max(0.0)
+        ));
+
+        if !s.node_info.is_empty() {
+            out.push_str("# HELP proxpanel_node_basic_info Node metadata info metric\n");
+            out.push_str("# TYPE proxpanel_node_basic_info gauge\n");
+            for (nid, nname, country) in &s.node_info {
+                out.push_str(&format!(
+                    "proxpanel_node_basic_info{{node_id=\"{}\",node_name=\"{}\",country=\"{}\"}} 1\n",
+                    esc_label(nid),
+                    esc_label(nname),
+                    esc_label(country)
+                ));
+            }
+        }
+
+        if !s.node_net_bps.is_empty() {
+            out.push_str("# HELP proxpanel_node_network_rx_bytes_per_sec Node inbound bandwidth bytes/sec\n");
+            out.push_str("# TYPE proxpanel_node_network_rx_bytes_per_sec gauge\n");
+            for (nid, rx, _) in &s.node_net_bps {
+                out.push_str(&format!(
+                    "proxpanel_node_network_rx_bytes_per_sec{{node_id=\"{}\"}} {:.2}\n",
+                    esc_label(nid),
+                    rx.max(0.0)
+                ));
+            }
+
+            out.push_str("# HELP proxpanel_node_network_tx_bytes_per_sec Node outbound bandwidth bytes/sec\n");
+            out.push_str("# TYPE proxpanel_node_network_tx_bytes_per_sec gauge\n");
+            for (nid, _, tx) in &s.node_net_bps {
+                out.push_str(&format!(
+                    "proxpanel_node_network_tx_bytes_per_sec{{node_id=\"{}\"}} {:.2}\n",
+                    esc_label(nid),
+                    tx.max(0.0)
+                ));
+            }
+        }
         out
     }
 }
@@ -156,4 +233,39 @@ fn esc_label(s: &str) -> String {
     s.replace('\\', "\\\\")
         .replace('"', "\\\"")
         .replace('\n', "\\n")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn renders_all_prometheus_metric_samples() {
+        let reg = MetricsRegistry::new();
+        reg.observe_http("GET", "/api/v1/clients", 200, 0.025);
+        reg.set_node_status("n1", "EU-1", true);
+        reg.set_node_telemetry("n1", 12.5, 44.0);
+
+        let snap = MetricsDbSnapshot {
+            active_connections: 19,
+            traffic_upload_bytes: 1024,
+            traffic_download_bytes: 4096,
+            clients_total: 10,
+            subscriptions_active: 8,
+            revenue_total: 120.5,
+            node_info: vec![("n1".into(), "EU-1".into(), "DE".into())],
+            node_net_bps: vec![("n1".into(), 5000.0, 12000.0)],
+        };
+
+        let body = reg.render(42.0, Some(&snap));
+        assert!(body.contains("proxpanel_active_connections 19\n"));
+        assert!(body.contains("proxpanel_traffic_bytes_total{direction=\"upload\"} 1024\n"));
+        assert!(body.contains("proxpanel_traffic_bytes_total{direction=\"download\"} 4096\n"));
+        assert!(body.contains("proxpanel_clients_total 10\n"));
+        assert!(body.contains("proxpanel_subscriptions_active 8\n"));
+        assert!(body.contains("proxpanel_revenue_total 120.50\n"));
+        assert!(body.contains("proxpanel_node_basic_info{node_id=\"n1\",node_name=\"EU-1\",country=\"DE\"} 1\n"));
+        assert!(body.contains("proxpanel_node_network_rx_bytes_per_sec{node_id=\"n1\"} 5000.00\n"));
+        assert!(body.contains("proxpanel_node_network_tx_bytes_per_sec{node_id=\"n1\"} 12000.00\n"));
+    }
 }

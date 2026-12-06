@@ -19,6 +19,7 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/host", get(host))
         .route("/nodes/{id}", get(node_metrics))
+        .route("/nodes/{id}/history", get(node_history))
         .route("/stream", get(telemetry_stream))
 }
 
@@ -176,6 +177,86 @@ async fn telemetry_stream(
     Ok(Sse::new(stream).keep_alive(KeepAlive::new().interval(Duration::from_secs(15))))
 }
 
+#[derive(Debug, Deserialize)]
+struct HistoryQuery {
+    range: Option<String>,
+}
+
+fn downsample_indices(len: usize, max_points: usize) -> Vec<usize> {
+    if len == 0 || max_points == 0 {
+        return Vec::new();
+    }
+    if len <= max_points {
+        return (0..len).collect();
+    }
+    if max_points == 1 {
+        return vec![0];
+    }
+    let last = len - 1;
+    let span = max_points - 1;
+    let mut indices = Vec::with_capacity(max_points);
+    for i in 0..max_points {
+        let idx = (i * last) / span;
+        if indices.last().copied() != Some(idx) {
+            indices.push(idx);
+        }
+    }
+    indices
+}
+
+async fn node_history(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    Query(q): Query<HistoryQuery>,
+) -> AppResult<Response> {
+    user.require_admin()?;
+    valid_id(&id)?;
+
+    let (range_label, dur) = match q.range.as_deref().unwrap_or("1h") {
+        "6h" => ("6h", chrono::Duration::hours(6)),
+        "24h" => ("24h", chrono::Duration::hours(24)),
+        "7d" => ("7d", chrono::Duration::days(7)),
+        _ => ("1h", chrono::Duration::hours(1)),
+    };
+    let cutoff = crate::db::now() - dur;
+
+    use sqlx::Row;
+    let rows = sqlx::query(
+        r#"SELECT "cpuUsage", "memUsage", "tcpConnections", "udpSockets",
+                  "uploadBps", "downloadBps", "recordedAt"
+           FROM "NodeMetric"
+           WHERE "nodeId" = $1 AND "recordedAt" >= $2
+           ORDER BY "recordedAt" ASC"#,
+    )
+    .bind(&id)
+    .bind(cutoff)
+    .fetch_all(&state.db)
+    .await?;
+
+    let indices = downsample_indices(rows.len(), 120);
+    let mut samples = Vec::with_capacity(indices.len());
+    for idx in indices {
+        let row = &rows[idx];
+        let recorded_at: chrono::NaiveDateTime = row.try_get("recordedAt")?;
+        samples.push(json!({
+            "recordedAt": crate::db::ts::format_iso(&recorded_at),
+            "cpuUsage": row.try_get::<Option<f64>, _>("cpuUsage")?,
+            "memUsage": row.try_get::<Option<f64>, _>("memUsage")?,
+            "tcpConnections": row.try_get::<Option<i32>, _>("tcpConnections")?,
+            "udpSockets": row.try_get::<Option<i32>, _>("udpSockets")?,
+            "uploadBps": row.try_get::<Option<f64>, _>("uploadBps")?,
+            "downloadBps": row.try_get::<Option<f64>, _>("downloadBps")?,
+        }));
+    }
+
+    Ok(no_store_json(json!({
+        "nodeId": id,
+        "range": range_label,
+        "samples": samples,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -200,5 +281,19 @@ mod tests {
         assert_eq!(metrics["downloadBps"], json!(3400));
         assert_eq!(metrics["coreStatuses"]["xray"], json!("running (26.11.9)"));
         assert_eq!(metrics["coreStatuses"]["singbox"], json!("stopped"));
+    }
+
+    #[test]
+    fn downsample_indices_caps_points_and_keeps_endpoints() {
+        let small = downsample_indices(10, 120);
+        assert_eq!(small.len(), 10);
+        assert_eq!(small.first().copied(), Some(0));
+        assert_eq!(small.last().copied(), Some(9));
+
+        let large = downsample_indices(500, 120);
+        assert_eq!(large.len(), 120);
+        assert_eq!(large.first().copied(), Some(0));
+        assert_eq!(large.last().copied(), Some(499));
+        assert!(large.windows(2).all(|w| w[0] < w[1]));
     }
 }

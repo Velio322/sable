@@ -1,3 +1,7 @@
+import { useState } from 'react';
+import { Send } from 'lucide-react';
+import { getApiErrorMessage, settingsApi } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
 import { useTranslation } from '@/lib/i18n';
 import { useAuthStore } from '@/lib/store';
 import { Button } from '@/components/ui/button';
@@ -23,6 +27,37 @@ export function SettingsTelegramTab({
   const { language } = useTranslation();
   const isRu = language === 'ru';
   const isSuperAdmin = useAuthStore((s) => s.user?.role === 'SUPER_ADMIN');
+  const [testingTg, setTestingTg] = useState(false);
+
+  const handleTestTelegram = async () => {
+    setTestingTg(true);
+    try {
+      const res = await settingsApi.testTelegram();
+      if (res.success) {
+        toast({
+          title: isRu ? 'Тест Telegram отправлен' : 'Telegram test sent',
+          description: isRu
+            ? `Доставлено администраторам: ${res.sent ?? 1}/${res.total ?? 1}`
+            : `Delivered to ${res.sent ?? 1}/${res.total ?? 1} admin chat(s)`,
+          variant: 'success',
+        });
+      } else {
+        toast({
+          title: isRu ? 'Не удалось отправить тест' : 'Telegram test failed',
+          description: res.error || (isRu ? 'Проверьте токен и Chat ID' : 'Check bot token and admin IDs'),
+          variant: 'destructive',
+        });
+      }
+    } catch (err) {
+      toast({
+        title: isRu ? 'Ошибка теста Telegram' : 'Telegram test error',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    } finally {
+      setTestingTg(false);
+    }
+  };
 
   return (
         <TabsContent value="telegram">
@@ -69,7 +104,17 @@ export function SettingsTelegramTab({
                 </div>
               </div>
               {isSuperAdmin && (
-                <div className="flex justify-end">
+                <div className="flex flex-wrap justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleTestTelegram}
+                    loading={testingTg}
+                    disabled={saving}
+                  >
+                    <Send className="h-4 w-4" />
+                    {isRu ? 'Тестовое уведомление' : 'Test Notification'}
+                  </Button>
                   <Button onClick={onSave} loading={saving}>
                     {isRu ? 'Сохранить настройки Telegram' : 'Save Telegram Settings'}
                   </Button>

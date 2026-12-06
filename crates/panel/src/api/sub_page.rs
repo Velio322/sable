@@ -1,6 +1,6 @@
 use crate::services::telegram::esc;
 use aes_gcm::{aead::Aead, Aes256Gcm, KeyInit, Nonce};
-use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine as _};
+use base64::{engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD}, Engine as _};
 use chrono::NaiveDateTime;
 use mypanel_proto::links::{encode_uri_component, share_link, SubEntry};
 use mypanel_proto::subscription::{self, UserInfo};
@@ -99,6 +99,23 @@ pub fn render_landing_html(
     )
 }
 
+#[derive(Debug, Clone)]
+pub struct SubPageBranding {
+    pub panel_name: String,
+    pub logo_url: Option<String>,
+    pub support_url: Option<String>,
+}
+
+impl Default for SubPageBranding {
+    fn default() -> Self {
+        Self {
+            panel_name: "Sable".to_string(),
+            logo_url: None,
+            support_url: None,
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 pub fn render_landing_html_with_happ(
     username: &str,
@@ -110,6 +127,33 @@ pub fn render_landing_html_with_happ(
     entries: &[SubEntry],
     info: &UserInfo,
     happ_deep_link_override: Option<&str>,
+) -> String {
+    render_landing_html_with_options(
+        username,
+        sub_base_url,
+        sub_token,
+        used_traffic,
+        traffic_limit,
+        expire_at,
+        entries,
+        info,
+        happ_deep_link_override,
+        &SubPageBranding::default(),
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn render_landing_html_with_options(
+    username: &str,
+    sub_base_url: &str,
+    sub_token: &str,
+    used_traffic: i64,
+    traffic_limit: i64,
+    expire_at: Option<NaiveDateTime>,
+    entries: &[SubEntry],
+    info: &UserInfo,
+    happ_deep_link_override: Option<&str>,
+    branding: &SubPageBranding,
 ) -> String {
     let base = sub_base_url.trim_end_matches('/');
     let sub_link = format!("{base}/sub/{sub_token}");
@@ -127,6 +171,13 @@ pub fn render_landing_html_with_happ(
         format!("karing://install-config?url={encoded_sub}&name={encoded_name}");
     let nekobox_deep_link = format!("sn://subscription?url={encoded_sub}&name={encoded_name}");
     let throne_deep_link = format!("throne://addsub/?url={encoded_sub}&name={encoded_name}");
+    let hiddify_deep_link = format!("hiddify://import/{sub_link}#{encoded_name}");
+    let v2rayng_deep_link =
+        format!("v2rayng://install-sub?url={encoded_sub}&name={encoded_name}");
+    let shadowrocket_deep_link = format!("sub://{}", STANDARD.encode(sub_link.as_bytes()));
+    let streisand_deep_link = format!("streisand://import/{sub_link}#{encoded_name}");
+    let flclash_deep_link =
+        format!("flclash://install-config?url={encoded_sub}&name={encoded_name}");
 
     let main_qr_svg = render_qr_svg(&sub_link, 168);
 
@@ -144,9 +195,10 @@ pub fn render_landing_html_with_happ(
     } else {
         format!("{} / ∞", format_human_bytes(used_traffic))
     };
-    let expire_str = expire_at
-        .map(|d| d.format("%d.%m.%Y").to_string())
-        .unwrap_or_else(|| "Бессрочно".to_string());
+    let expire_html = match expire_at {
+        Some(d) => esc(&d.format("%d.%m.%Y").to_string()),
+        None => "<span data-i18n=\"expire_never\">Бессрочно</span>".to_string(),
+    };
     let upload_str = format_human_bytes(i64::try_from(info.upload).unwrap_or(i64::MAX));
     let download_str = format_human_bytes(i64::try_from(info.download).unwrap_or(i64::MAX));
 
@@ -281,11 +333,33 @@ pub fn render_landing_html_with_happ(
         <defs><linearGradient id=\"gThrone\" x1=\"2\" y1=\"2\" x2=\"34\" y2=\"34\"><stop stop-color=\"#14b8a6\"/><stop offset=\"1\" stop-color=\"#0f766e\"/></linearGradient></defs>\
     </svg>";
 
-    let logo_svg = "<svg class=\"brand-mark\" viewBox=\"0 0 32 32\" fill=\"none\" aria-hidden=\"true\">\
+    let panel_name = branding.panel_name.trim();
+    let effective_panel = if panel_name.is_empty() { "Sable" } else { panel_name };
+    let panel_esc = esc(effective_panel);
+    let logo_markup = if let Some(ref lurl) = branding.logo_url.as_deref().filter(|s| !s.trim().is_empty()) {
+        format!(
+            "<img class=\"brand-mark\" src=\"{}\" alt=\"{panel_esc}\" style=\"object-fit:contain;border-radius:8px\">",
+            esc(lurl)
+        )
+    } else {
+        "<svg class=\"brand-mark\" viewBox=\"0 0 32 32\" fill=\"none\" aria-hidden=\"true\">\
         <rect width=\"32\" height=\"32\" rx=\"8\" fill=\"rgba(18,201,148,0.14)\" stroke=\"rgba(18,201,148,0.4)\"/>\
         <path d=\"M16 6l8 3.5v6.2c0 5-3.4 9.1-8 10.3-4.6-1.2-8-5.3-8-10.3V9.5L16 6z\" stroke=\"#12c994\" stroke-width=\"2\" stroke-linejoin=\"round\"/>\
         <circle cx=\"16\" cy=\"15\" r=\"2.4\" fill=\"#12c994\"/>\
-    </svg>";
+    </svg>".to_string()
+    };
+    let support_btn_html = branding
+        .support_url
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| s.starts_with("https://") || s.starts_with("http://") || s.starts_with("tg://"))
+        .map(|s| {
+            format!(
+                "<a class=\"ctrl-btn\" style=\"text-decoration:none\" href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\" data-i18n=\"support_btn\">Поддержка</a>",
+                esc(s)
+            )
+        })
+        .unwrap_or_default();
 
     format!(
         "<!doctype html>\
@@ -293,7 +367,7 @@ pub fn render_landing_html_with_happ(
 <head>\
   <meta charset=\"utf-8\">\
   <meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">\
-  <title>{user_esc} — Sable Subscription</title>\
+  <title>{user_esc} — {panel_esc} Subscription</title>\
   <style>\
     :root {{\
       --bg: #f4f7fa;\
@@ -484,11 +558,12 @@ pub fn render_landing_html_with_happ(
   <div class=\"shell\">\
     <header class=\"topbar\">\
       <div class=\"brand\">\
-        {logo_svg}\
-        <span>Sable</span>\
+        {logo_markup}\
+        <span>{panel_esc}</span>\
         <span class=\"brand-tag\" data-i18n=\"sub_badge\">Подписка</span>\
       </div>\
       <div class=\"topbar-controls\">\
+        {support_btn_html}\
         <button type=\"button\" class=\"ctrl-btn\" id=\"langToggle\">EN</button>\
         <button type=\"button\" class=\"ctrl-btn\" id=\"themeToggle\" data-i18n=\"theme_btn\">Тема</button>\
       </div>\
@@ -512,7 +587,7 @@ pub fn render_landing_html_with_happ(
             </div>\
             <div class=\"stat-tile\">\
               <span class=\"stat-label\" data-i18n=\"lbl_expire\">Действует до</span>\
-              <span class=\"stat-val\">{expire_esc}</span>\
+              <span class=\"stat-val\">{expire_html}</span>\
             </div>\
             <div class=\"stat-tile\">\
               <span class=\"stat-label\" data-i18n=\"lbl_servers\">Серверы</span>\
@@ -587,6 +662,46 @@ pub fn render_landing_html_with_happ(
               <div class=\"os-badges\"><span class=\"os-pill\">Android</span></div>\
             </div>\
           </a>\
+          <a class=\"app-card app-launch\" data-os=\"ios android\" data-app=\"Hiddify\" data-copy=\"{sub_link_esc}\" href=\"{hiddify_href}\">\
+            <div class=\"app-ico\">{icon_karing}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>Hiddify</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_hiddify_mob\">Универсальный Sing-box клиент</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">iPhone</span><span class=\"os-pill\">Android</span></div>\
+            </div>\
+          </a>\
+          <a class=\"app-card app-launch\" data-os=\"android\" data-app=\"v2rayNG\" data-copy=\"{sub_link_esc}\" href=\"{v2rayng_href}\">\
+            <div class=\"app-ico\">{icon_happ}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>v2rayNG</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_v2rayng_mob\">Классический Xray клиент Android</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">Android</span></div>\
+            </div>\
+          </a>\
+          <a class=\"app-card app-launch\" data-os=\"ios\" data-app=\"Shadowrocket\" data-copy=\"{sub_link_esc}\" href=\"{shadowrocket_href}\">\
+            <div class=\"app-ico\">{icon_incy}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>Shadowrocket</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_sr_ios\">Популярный клиент для iOS</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">iPhone</span></div>\
+            </div>\
+          </a>\
+          <a class=\"app-card app-launch\" data-os=\"ios\" data-app=\"Streisand\" data-copy=\"{sub_link_esc}\" href=\"{streisand_href}\">\
+            <div class=\"app-ico\">{icon_throne}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>Streisand</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_streisand_ios\">iOS клиент (VLESS / XHTTP / Hy2)</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">iPhone</span></div>\
+            </div>\
+          </a>\
+        </div>\
+        <div class=\"format-pills\" style=\"margin-top:14px\">\
+          <span style=\"font-size:0.75rem;color:var(--muted);align-self:center\" data-i18n=\"dl_apps_lbl\">Скачать приложения:</span>\
+          <a class=\"format-pill\" href=\"https://apps.apple.com/app/happ-proxy-utility/id6504287215\" target=\"_blank\" rel=\"noopener noreferrer\">Happ (App Store)</a>\
+          <a class=\"format-pill\" href=\"https://play.google.com/store/apps/details?id=com.happproxy\" target=\"_blank\" rel=\"noopener noreferrer\">Happ (Google Play)</a>\
+          <a class=\"format-pill\" href=\"https://github.com/hiddify/hiddify-app/releases\" target=\"_blank\" rel=\"noopener noreferrer\">Hiddify (GitHub)</a>\
+          <a class=\"format-pill\" href=\"https://github.com/2dust/v2rayNG/releases\" target=\"_blank\" rel=\"noopener noreferrer\">v2rayNG (GitHub)</a>\
+          <a class=\"format-pill\" href=\"https://github.com/chen08209/FlClash/releases\" target=\"_blank\" rel=\"noopener noreferrer\">FlClash (GitHub)</a>\
         </div>\
       </div>\
 \
@@ -619,6 +734,22 @@ pub fn render_landing_html_with_happ(
               <div class=\"app-name\"><span>Happ</span><span class=\"app-arrow\">&#x2197;</span></div>\
               <div class=\"app-desc\" data-i18n=\"app_happ_pc\">Десктопная версия Happ</div>\
               <div class=\"os-badges\"><span class=\"os-pill\">Windows</span><span class=\"os-pill\">macOS</span></div>\
+            </div>\
+          </a>\
+          <a class=\"app-card app-launch\" data-app=\"FlClash\" data-copy=\"{sub_link_esc}\" href=\"{flclash_href}\">\
+            <div class=\"app-ico\">{icon_karing}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>FlClash</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_flclash_pc\">Кроссплатформенный Clash Meta</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">Windows</span><span class=\"os-pill\">macOS</span><span class=\"os-pill\">Linux</span></div>\
+            </div>\
+          </a>\
+          <a class=\"app-card app-launch\" data-app=\"Hiddify Desktop\" data-copy=\"{sub_link_esc}\" href=\"{hiddify_href}\">\
+            <div class=\"app-ico\">{icon_incy}</div>\
+            <div class=\"app-meta\">\
+              <div class=\"app-name\"><span>Hiddify</span><span class=\"app-arrow\">&#x2197;</span></div>\
+              <div class=\"app-desc\" data-i18n=\"app_hiddify_mob\">Универсальный Sing-box клиент</div>\
+              <div class=\"os-badges\"><span class=\"os-pill\">Windows</span><span class=\"os-pill\">macOS</span><span class=\"os-pill\">Linux</span></div>\
             </div>\
           </a>\
         </div>\
@@ -704,32 +835,38 @@ pub fn render_landing_html_with_happ(
       }}\
       var dict = {{\
         ru: {{\
-          sub_badge: 'Подписка', theme_btn: 'Тема', status_active: 'Активна',\
-          lbl_traffic: 'Трафик', lbl_ul_dl: 'Отдача / Загрузка', lbl_expire: 'Действует до', lbl_servers: 'Серверы',\
+          sub_badge: 'Подписка', theme_btn: 'Тема', support_btn: 'Поддержка', status_active: 'Активна',\
+          lbl_traffic: 'Трафик', lbl_ul_dl: 'Отдача / Загрузка', lbl_expire: 'Действует до', lbl_servers: 'Серверы', expire_never: 'Бессрочно',\
           copy_sub: 'Скопировать ссылку', scan_qr: 'Сканируйте в клиенте',\
           mobile_title: 'Смартфоны и планшеты (iPhone / Android)',\
           mobile_sub: 'Нажмите на значок приложения — откроется клиент с автоматическим импортом подписки',\
           os_all: 'Все', app_happ_mob: 'Быстрый импорт в 1 касание', app_incy_mob: 'Защищённый импорт crypt1',\
           app_karing_mob: 'Профиль Sing-box / Clash', app_neko_mob: 'Sing-box клиент для Android',\
+          app_hiddify_mob: 'Универсальный Sing-box клиент', app_v2rayng_mob: 'Классический Xray клиент Android',\
+          app_sr_ios: 'Популярный клиент для iOS', app_streisand_ios: 'iOS клиент (VLESS / XHTTP / Hy2)',\
+          dl_apps_lbl: 'Скачать приложения:',\
           pc_divider: 'Компьютеры · ПК (Windows / macOS / Linux)',\
           pc_title: 'Десктопные клиенты для ПК',\
           pc_sub: 'Нажмите на приложение для перехода в клиент (ссылка также копируется в буфер обмена)',\
-          app_throne_pc: 'Наследник NekoRay на ядре Sing-box', app_happ_pc: 'Десктопная версия Happ',\
+          app_throne_pc: 'Наследник NekoRay на ядре Sing-box', app_happ_pc: 'Десктопная версия Happ', app_flclash_pc: 'Кроссплатформенный Clash Meta',\
           servers_title: 'Доступные серверы и форматы', copy: 'Копировать', show_qr: 'Показать QR-код',\
           native_json: 'Нативный JSON конфиг', no_nodes: 'Нет активных серверов для этой подписки.'\
         }},\
         en: {{\
-          sub_badge: 'Subscription', theme_btn: 'Theme', status_active: 'Active',\
-          lbl_traffic: 'Traffic', lbl_ul_dl: 'Upload / Download', lbl_expire: 'Expires', lbl_servers: 'Servers',\
+          sub_badge: 'Subscription', theme_btn: 'Theme', support_btn: 'Support', status_active: 'Active',\
+          lbl_traffic: 'Traffic', lbl_ul_dl: 'Upload / Download', lbl_expire: 'Expires', lbl_servers: 'Servers', expire_never: 'Never',\
           copy_sub: 'Copy Subscription URL', scan_qr: 'Scan in client app',\
           mobile_title: 'Mobile Devices (iPhone / Android)',\
           mobile_sub: 'Tap an app card to launch it with automatic subscription import',\
           os_all: 'All', app_happ_mob: 'One-tap import', app_incy_mob: 'Encrypted crypt1 deep link',\
           app_karing_mob: 'Sing-box / Clash profile', app_neko_mob: 'Sing-box client for Android',\
+          app_hiddify_mob: 'Universal Sing-box client', app_v2rayng_mob: 'Classic Xray client for Android',\
+          app_sr_ios: 'Popular iOS proxy client', app_streisand_ios: 'iOS client (VLESS / XHTTP / Hy2)',\
+          dl_apps_lbl: 'Download apps:',\
           pc_divider: 'Desktop · PC (Windows / macOS / Linux)',\
           pc_title: 'Desktop Clients for PC',\
           pc_sub: 'Click to open the desktop app (URL is also copied to clipboard)',\
-          app_throne_pc: 'NekoRay successor on Sing-box', app_happ_pc: 'Happ Desktop edition',\
+          app_throne_pc: 'NekoRay successor on Sing-box', app_happ_pc: 'Happ Desktop edition', app_flclash_pc: 'Cross-platform Clash Meta client',\
           servers_title: 'Available Servers & Formats', copy: 'Copy', show_qr: 'Show QR Code',\
           native_json: 'Native JSON Config', no_nodes: 'No active nodes available for this subscription.'\
         }}\
@@ -758,11 +895,13 @@ pub fn render_landing_html_with_happ(
 </body>\
 </html>",
         user_esc = esc(username),
-        logo_svg = logo_svg,
+        panel_esc = panel_esc,
+        logo_markup = logo_markup,
+        support_btn_html = support_btn_html,
         traffic_esc = esc(&traffic_str),
         ul_esc = esc(&upload_str),
         dl_esc = esc(&download_str),
-        expire_esc = esc(&expire_str),
+        expire_html = expire_html,
         node_count = node_count,
         traffic_pct = traffic_pct,
         sub_link_esc = esc(&sub_link),
@@ -772,6 +911,11 @@ pub fn render_landing_html_with_happ(
         karing_href = esc(&karing_deep_link),
         nekobox_href = esc(&nekobox_deep_link),
         throne_href = esc(&throne_deep_link),
+        hiddify_href = esc(&hiddify_deep_link),
+        v2rayng_href = esc(&v2rayng_deep_link),
+        shadowrocket_href = esc(&shadowrocket_deep_link),
+        streisand_href = esc(&streisand_deep_link),
+        flclash_href = esc(&flclash_deep_link),
         icon_happ = icon_happ,
         icon_happ_pc = icon_happ_pc,
         icon_incy = icon_incy,
@@ -867,9 +1011,34 @@ mod tests {
         assert!(html.contains("karing://install-config?url="));
         assert!(html.contains("sn://subscription?url="));
         assert!(html.contains("throne://addsub/?url="));
+        assert!(html.contains("hiddify://import/"));
+        assert!(html.contains("v2rayng://install-sub?url="));
+        assert!(html.contains("streisand://import/"));
+        assert!(html.contains("flclash://install-config?url="));
+        assert!(html.contains("data-i18n=\"expire_never\""));
         assert!(html.contains("iPhone / Android"));
         assert!(html.contains("Windows / macOS / Linux"));
         assert!(html.contains("<svg"));
+
+        let html_branded = render_landing_html_with_options(
+            "Velio",
+            "https://subpanel.fenrir322.pro",
+            "tok-abc",
+            1024 * 1024,
+            0,
+            None,
+            &[],
+            &info,
+            None,
+            &SubPageBranding {
+                panel_name: "CustomEdge".into(),
+                logo_url: Some("/uploads/branding/logo.png".into()),
+                support_url: Some("https://t.me/custom_support".into()),
+            },
+        );
+        assert!(html_branded.contains("CustomEdge Subscription"));
+        assert!(html_branded.contains("/uploads/branding/logo.png"));
+        assert!(html_branded.contains("https://t.me/custom_support"));
 
         let html_enc = render_landing_html_with_happ(
             "Velio",

@@ -678,6 +678,63 @@ export function SettingsPage() {
                     </SelectContent>
                   </Select>
                 </div>
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'Заголовок подписки (Profile-Title)' : 'Subscription Title (Profile-Title)'}</Label>
+                  <Input
+                    placeholder={isRu ? 'Оставьте пустым для логина' : 'Defaults to client username'}
+                    value={formSettings.sub_profile_title ?? ''}
+                    onChange={(e) => setSetting('sub_profile_title', e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'Интервал обновления (часов, 1–168)' : 'Update Interval (hours, 1–168)'}</Label>
+                  <Input
+                    type="number"
+                    min={1}
+                    max={168}
+                    placeholder="12"
+                    value={formSettings.sub_update_interval ?? '12'}
+                    onChange={(e) => setSetting('sub_update_interval', e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'Ссылка поддержки (Support-Url)' : 'Support URL (Support-Url)'}</Label>
+                  <Input
+                    placeholder="https://t.me/your_support"
+                    value={formSettings.sub_support_url ?? ''}
+                    onChange={(e) => setSetting('sub_support_url', e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'URL правил маршрутизации (Routing)' : 'Routing Config URL (Routing)'}</Label>
+                  <Input
+                    placeholder="https://example.com/routing.json"
+                    value={formSettings.sub_routing_url ?? ''}
+                    onChange={(e) => setSetting('sub_routing_url', e.target.value)}
+                  />
+                </div>
+                <div className="space-y-1.5 sm:col-span-2">
+                  <Label>{isRu ? 'Объявление для клиентов (Announce)' : 'Client Announcement (Announce)'}</Label>
+                  <Input
+                    placeholder={isRu ? 'Сообщение в шапке клиента (необязательно)' : 'Optional banner announcement'}
+                    value={formSettings.sub_announce ?? ''}
+                    onChange={(e) => setSetting('sub_announce', e.target.value)}
+                  />
+                </div>
+                <div className="flex items-center justify-between rounded-lg border px-3 py-2 sm:col-span-2">
+                  <div className="pr-2">
+                    <Label>{isRu ? 'Требовать x-hwid при лимите устройств > 0' : 'Require x-hwid when device limit > 0'}</Label>
+                    <p className="text-[11px] text-muted-foreground">
+                      {isRu
+                        ? 'Блокировать загрузку подписки клиентами без заголовка HWID при установленном лимите'
+                        : 'Reject subscription fetches without a valid x-hwid header when deviceLimit > 0'}
+                    </p>
+                  </div>
+                  <Switch
+                    checked={formSettings.sub_require_hwid === 'true'}
+                    onCheckedChange={(v) => setSetting('sub_require_hwid', String(v))}
+                  />
+                </div>
                 <div className="flex items-center justify-between rounded-lg border px-3 py-2">
                   <div className="pr-2">
                     <Label>{isRu ? 'Проксировать .srs через панель' : 'Proxy .srs Rule-Sets via Panel'}</Label>

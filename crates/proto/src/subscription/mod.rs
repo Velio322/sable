@@ -94,6 +94,10 @@ pub enum ClientProfile {
     Happ,
     Throne,
     Streisand,
+    V2rayN,
+    Shadowrocket,
+    NekoBox,
+    V2Box,
 }
 
 /// Detects both [`SubFormat`] and [`ClientProfile`] from a client `User-Agent` string.
@@ -120,6 +124,9 @@ pub fn detect_client_from_ua(ua: &str) -> (SubFormat, ClientProfile) {
     if lower.contains("hiddify") {
         return (SubFormat::Singbox, ClientProfile::Hiddify);
     }
+    if lower.contains("nekobox") || lower.contains("nekoray") {
+        return (SubFormat::Singbox, ClientProfile::NekoBox);
+    }
     if lower.contains("sing-box")
         || lower.contains("podkop")
         || lower.contains("sfa")
@@ -128,6 +135,15 @@ pub fn detect_client_from_ua(ua: &str) -> (SubFormat, ClientProfile) {
         || lower.contains("sft")
     {
         return (SubFormat::Singbox, ClientProfile::Singbox);
+    }
+    if lower.contains("shadowrocket") {
+        return (SubFormat::Base64, ClientProfile::Shadowrocket);
+    }
+    if lower.contains("v2rayng") || lower.contains("v2rayn") {
+        return (SubFormat::Base64, ClientProfile::V2rayN);
+    }
+    if lower.contains("v2box") {
+        return (SubFormat::Base64, ClientProfile::V2Box);
     }
     if lower.contains("throne") {
         return (SubFormat::Base64, ClientProfile::Throne);
@@ -162,11 +178,11 @@ pub struct UserInfo {
     pub routing_url: Option<String>,
 }
 
-/// Builds HTTP response headers including RFC 5987 `Content-Disposition` and Happ metadata.
+/// Builds HTTP response headers including RFC 5987 `Content-Disposition` and client metadata.
 pub fn headers(
     info: &UserInfo,
-    format: SubFormat,
-    profile: ClientProfile,
+    _format: SubFormat,
+    _profile: ClientProfile,
 ) -> Vec<(String, String)> {
     let interval = info.update_interval.unwrap_or(12);
     let title = info
@@ -218,26 +234,24 @@ pub fn headers(
         ),
     ];
 
-    if format == SubFormat::Happ || profile == ClientProfile::Happ {
-        if let Some(sup) = info.support_url.as_deref().filter(|s| !s.is_empty()) {
-            hdrs.push(("Support-Url".into(), sup.to_string()));
-        }
-        if let Some(web) = info
-            .profile_web_page_url
-            .as_deref()
-            .filter(|s| !s.is_empty())
-        {
-            hdrs.push(("Profile-Web-Page-Url".into(), web.to_string()));
-        }
-        if let Some(ann) = info.announce.as_deref().filter(|s| !s.is_empty()) {
-            hdrs.push((
-                "Announce".into(),
-                format!("base64:{}", STANDARD.encode(ann.as_bytes())),
-            ));
-        }
-        if let Some(r_url) = info.routing_url.as_deref().filter(|s| !s.is_empty()) {
-            hdrs.push(("Routing".into(), r_url.to_string()));
-        }
+    if let Some(sup) = info.support_url.as_deref().filter(|s| !s.is_empty()) {
+        hdrs.push(("Support-Url".into(), sup.to_string()));
+    }
+    if let Some(web) = info
+        .profile_web_page_url
+        .as_deref()
+        .filter(|s| !s.is_empty())
+    {
+        hdrs.push(("Profile-Web-Page-Url".into(), web.to_string()));
+    }
+    if let Some(ann) = info.announce.as_deref().filter(|s| !s.is_empty()) {
+        hdrs.push((
+            "Announce".into(),
+            format!("base64:{}", STANDARD.encode(ann.as_bytes())),
+        ));
+    }
+    if let Some(r_url) = info.routing_url.as_deref().filter(|s| !s.is_empty()) {
+        hdrs.push(("Routing".into(), r_url.to_string()));
     }
 
     hdrs
@@ -501,6 +515,39 @@ mod tests {
             detect_client_from_ua("podkop/1.0"),
             (SubFormat::Singbox, ClientProfile::Singbox)
         );
+        assert_eq!(
+            detect_client_from_ua("v2rayNG/1.9.10"),
+            (SubFormat::Base64, ClientProfile::V2rayN)
+        );
+        assert_eq!(
+            detect_client_from_ua("Shadowrocket/2150"),
+            (SubFormat::Base64, ClientProfile::Shadowrocket)
+        );
+        assert_eq!(
+            detect_client_from_ua("NekoBox/Android/1.3.4"),
+            (SubFormat::Singbox, ClientProfile::NekoBox)
+        );
+    }
+
+    #[test]
+    fn metadata_headers_are_emitted_across_profiles() {
+        let info = UserInfo {
+            username: "alice".into(),
+            uuid: "u1".into(),
+            profile_title: Some("Custom Sable".into()),
+            update_interval: Some(6),
+            support_url: Some("https://t.me/sable_support".into()),
+            profile_web_page_url: Some("https://sub.example.com/sub/tok".into()),
+            announce: Some("Maintenance tonight".into()),
+            routing_url: Some("https://sub.example.com/routing".into()),
+            ..Default::default()
+        };
+        let hdrs = headers(&info, SubFormat::Singbox, ClientProfile::Hiddify);
+        let map: std::collections::HashMap<_, _> = hdrs.into_iter().collect();
+        assert_eq!(map.get("Profile-Update-Interval").map(String::as_str), Some("6"));
+        assert_eq!(map.get("Support-Url").map(String::as_str), Some("https://t.me/sable_support"));
+        assert_eq!(map.get("Routing").map(String::as_str), Some("https://sub.example.com/routing"));
+        assert!(map.get("Announce").is_some_and(|v| v.starts_with("base64:")));
     }
 
     /// Exact `VLESS + XHTTP + Reality` inbound from the reference Remnawave node config.

@@ -178,6 +178,8 @@ pub(super) struct BulkActionReq {
     #[serde(alias = "clientIds")]
     ids: Vec<String>,
     days: Option<i64>,
+    #[serde(alias = "trafficGb")]
+    traffic_gb: Option<i64>,
     plan_id: Option<String>,
     node_ids: Option<Vec<String>>,
     node_mode: Option<String>,
@@ -241,7 +243,7 @@ pub(super) async fn bulk_action(
             .await?
             .rows_affected()
         }
-        "extend" => {
+        "extend" | "extend_days" | "extendDays" => {
             let days = body.days.unwrap_or(30).clamp(1, 3650);
             let add_dur = ChronoDuration::days(days);
             let rows = sqlx::query(
@@ -266,6 +268,34 @@ pub(super) async fn bulk_action(
                 updated += res.rows_affected();
             }
             updated
+        }
+        "addTraffic" | "add_traffic" => {
+            let gb = body.traffic_gb.unwrap_or(50).clamp(1, 100_000);
+            let add_bytes = gb.saturating_mul(1024 * 1024 * 1024);
+            sqlx::query(
+                r#"UPDATE "Client"
+                   SET "trafficLimit" = CASE WHEN "trafficLimit" > 0 THEN "trafficLimit" + $2 ELSE $2 END,
+                       "updatedAt" = $3
+                   WHERE id = ANY($1::text[])"#,
+            )
+            .bind(&body.ids)
+            .bind(add_bytes)
+            .bind(now)
+            .execute(&state.db)
+            .await?
+            .rows_affected()
+        }
+        "resetHwid" | "reset_hwid" => {
+            sqlx::query(r#"DELETE FROM "Device" WHERE "clientId" = ANY($1::text[])"#)
+                .bind(&body.ids)
+                .execute(&state.db)
+                .await?;
+            sqlx::query(r#"UPDATE "Client" SET "updatedAt" = $2 WHERE id = ANY($1::text[])"#)
+                .bind(&body.ids)
+                .bind(now)
+                .execute(&state.db)
+                .await?
+                .rows_affected()
         }
         "assignPlan" | "assign_plan" => {
             let pid = body
@@ -424,6 +454,21 @@ pub(super) async fn bulk_action(
             ))
         }
     };
+
+    if matches!(
+        body.action.as_str(),
+        "extend"
+            | "extend_days"
+            | "extendDays"
+            | "addTraffic"
+            | "add_traffic"
+            | "resetTraffic"
+            | "reset_traffic"
+            | "unban"
+            | "ban"
+    ) {
+        let _ = crate::services::enforcement::enforce_clients_batch(&state, &body.ids).await;
+    }
 
     for tok in &sub_tokens {
         state.cache.del_sub_token(tok);

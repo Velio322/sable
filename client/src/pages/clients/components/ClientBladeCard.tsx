@@ -3,10 +3,13 @@ import {
   Activity,
   Ban,
   Calendar,
+  CalendarPlus,
   Check,
   Copy,
   Edit,
+  Link2,
   MoreHorizontal,
+  PlusCircle,
   QrCode,
   RotateCcw,
   Server,
@@ -25,7 +28,7 @@ import {
   DropdownMenuTrigger,
 } from '@/components/ui/dropdown-menu';
 import { formatRelativeAgo } from '@/components/nodes/NodeTelemetryPrimitives';
-import { PROTOCOL_COLORS, cn, formatBytes, formatDate } from '@/lib/core-utils';
+import { PROTOCOL_COLORS, cn, formatBytes, formatDate, formatDateTime } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
 import type { Client } from '@/types';
@@ -34,8 +37,12 @@ interface ClientBladeCardProps {
   client: Client;
   selected: boolean;
   copiedUuid: boolean;
+  copiedSubUrl: boolean;
   onToggleSelect: () => void;
   onCopyUuid: () => void;
+  onCopySubUrl: () => void;
+  onQuickExtend: () => void;
+  onQuickAddTraffic: () => void;
   onOpenSubscription: () => void;
   onEdit: () => void;
   onEditNodes: () => void;
@@ -48,8 +55,12 @@ export function ClientBladeCard({
   client,
   selected,
   copiedUuid,
+  copiedSubUrl,
   onToggleSelect,
   onCopyUuid,
+  onCopySubUrl,
+  onQuickExtend,
+  onQuickAddTraffic,
   onOpenSubscription,
   onEdit,
   onEditNodes,
@@ -138,6 +149,21 @@ export function ClientBladeCard({
             type="button"
             size="icon"
             variant="outline"
+            className="h-7 w-7"
+            onClick={onCopySubUrl}
+            aria-label={isRu ? 'Копировать ссылку подписки' : 'Copy subscription URL'}
+            title={isRu ? 'Копировать ссылку подписки' : 'Copy subscription URL'}
+          >
+            {copiedSubUrl ? (
+              <Check className="h-3.5 w-3.5 text-emerald-400" />
+            ) : (
+              <Link2 className="h-3.5 w-3.5" />
+            )}
+          </Button>
+          <Button
+            type="button"
+            size="icon"
+            variant="outline"
             className="h-7 w-7 border-primary/25 bg-primary/10 text-primary hover:bg-primary/20"
             onClick={onOpenSubscription}
             aria-label={t('clients.keysQr')}
@@ -185,6 +211,15 @@ export function ClientBladeCard({
               </Button>
             </DropdownMenuTrigger>
             <DropdownMenuContent align="end" className="w-48">
+              <DropdownMenuItem onClick={onQuickExtend}>
+                <CalendarPlus className="h-3.5 w-3.5 text-emerald-400" />
+                <span>{isRu ? '+30 дней к сроку' : '+30 days'}</span>
+              </DropdownMenuItem>
+              <DropdownMenuItem onClick={onQuickAddTraffic}>
+                <PlusCircle className="h-3.5 w-3.5 text-cyan-400" />
+                <span>{isRu ? '+50 ГБ трафика' : '+50 GB traffic'}</span>
+              </DropdownMenuItem>
+              <DropdownMenuSeparator />
               <DropdownMenuItem onClick={onEditNodes}>
                 <Server className="h-3.5 w-3.5 text-primary" />
                 <span>{t('clients.bindNodesAction')}</span>
@@ -302,8 +337,15 @@ export function ClientBladeCard({
               ? 'border-red-500/45 bg-red-500/12 text-red-600 dark:text-red-300'
               : 'border-border/70 bg-muted/40 text-muted-foreground',
           )}
-          title={isRu ? 'Последняя активность' : 'Last active'}
+          title={
+            client.lastActiveAt
+              ? `${isRu ? 'Был онлайн' : 'Last Online'}: ${formatDateTime(client.lastActiveAt, timezone)}${client.lastLoginIp ? ` (${client.lastLoginIp})` : ''}`
+              : isRu
+                ? 'Последний онлайн: нет данных'
+                : 'Last Online: never'
+          }
         >
+          {isRu ? 'Онлайн: ' : 'Seen: '}
           {client.lastActiveAt ? formatRelativeAgo(client.lastActiveAt, isRu) : '—'}
         </span>
         <span

@@ -76,6 +76,8 @@ struct ListQuery {
     limit: Option<String>,
     reseller_id: Option<String>,
     banned: Option<String>,
+    status_filter: Option<String>,
+    plan_id: Option<String>,
     protocol: Option<String>,
     node_id: Option<String>,
     pinned_only: Option<String>,
@@ -636,6 +638,50 @@ async fn list(
         let bv = b == "true";
         for qb in [&mut count_qb, &mut data_qb] {
             qb.push(r#" AND c.banned = "#).push_bind(bv);
+        }
+    }
+
+    if let Some(sf) = q.status_filter.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        let now = crate::db::now();
+        match sf {
+            "expired" => {
+                for qb in [&mut count_qb, &mut data_qb] {
+                    qb.push(r#" AND c."expireAt" IS NOT NULL AND c."expireAt" < "#).push_bind(now);
+                }
+            }
+            "expiring" => {
+                let soon = now + chrono::Duration::days(7);
+                for qb in [&mut count_qb, &mut data_qb] {
+                    qb.push(r#" AND c."expireAt" IS NOT NULL AND c."expireAt" >= "#)
+                        .push_bind(now)
+                        .push(r#" AND c."expireAt" <= "#)
+                        .push_bind(soon);
+                }
+            }
+            "over_quota" => {
+                for qb in [&mut count_qb, &mut data_qb] {
+                    qb.push(r#" AND c."trafficLimit" > 0 AND c."usedTraffic" >= c."trafficLimit""#);
+                }
+            }
+            "on_hold" => {
+                for qb in [&mut count_qb, &mut data_qb] {
+                    qb.push(r#" AND COALESCE(c."onHold", false) = true"#);
+                }
+            }
+            _ => {}
+        }
+    }
+
+    if let Some(pid) = q.plan_id.as_deref().map(str::trim).filter(|s| !s.is_empty() && *s != "all") {
+        if pid == "__none__" {
+            for qb in [&mut count_qb, &mut data_qb] {
+                qb.push(r#" AND c."planId" IS NULL"#);
+            }
+        } else {
+            valid_id(pid)?;
+            for qb in [&mut count_qb, &mut data_qb] {
+                qb.push(r#" AND c."planId" = "#).push_bind(pid.to_string());
+            }
         }
     }
 

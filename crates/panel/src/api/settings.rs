@@ -17,6 +17,7 @@ use std::collections::HashMap;
 pub fn router() -> Router<AppState> {
     Router::new()
         .route("/", get(get_all).put(batch_update))
+        .route("/telegram/test", axum::routing::post(test_telegram))
         .route("/{key}", get(get_one).put(upsert_one).delete(remove_one))
 }
 
@@ -244,4 +245,83 @@ async fn batch_update(
             .user_agent(user_agent(&headers)),
     );
     Ok(ok())
+}
+
+async fn test_telegram(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Value>> {
+    user.require_super_admin()?;
+    let cfg = crate::services::telegram::load_telegram_config(&state).await;
+    let Some(token) = cfg.bot_token.as_deref().map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(Json(json!({
+            "success": false,
+            "error": "Telegram bot token is not configured"
+        })));
+    };
+    if cfg.admin_ids.is_empty() {
+        return Ok(Json(json!({
+            "success": false,
+            "error": "No admin Telegram IDs configured (telegram_admin_ids)"
+        })));
+    }
+
+    let text = format!(
+        "🔔 <b>Sable Panel Test Notification</b>\nRequested by: <code>{}</code>\nTime: <code>{}</code>",
+        crate::services::telegram::esc(&user.username),
+        chrono::Utc::now().format("%Y-%m-%d %H:%M:%S UTC")
+    );
+    let url = format!("https://api.telegram.org/bot{token}/sendMessage");
+    let mut delivered = 0usize;
+    let mut last_error: Option<String> = None;
+
+    for chat_id in &cfg.admin_ids {
+        let resp = state
+            .http_client
+            .post(&url)
+            .json(&json!({
+                "chat_id": chat_id,
+                "text": text,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": true
+            }))
+            .send()
+            .await;
+
+        match resp {
+            Ok(r) if r.status().is_success() => {
+                delivered += 1;
+            }
+            Ok(r) => {
+                let status = r.status();
+                let body_val = r.json::<Value>().await.ok();
+                let desc = body_val
+                    .as_ref()
+                    .and_then(|v| v.get("description"))
+                    .and_then(|v| v.as_str())
+                    .map(ToOwned::to_owned)
+                    .unwrap_or_else(|| format!("HTTP {status}"));
+                last_error = Some(desc);
+            }
+            Err(e) => {
+                last_error = Some(format!("Request error: {e}"));
+            }
+        }
+    }
+
+    if delivered > 0 {
+        Ok(Json(json!({
+            "success": true,
+            "sent": delivered,
+            "total": cfg.admin_ids.len(),
+            "notificationsEnabled": cfg.notifications_enabled
+        })))
+    } else {
+        Ok(Json(json!({
+            "success": false,
+            "sent": 0,
+            "total": cfg.admin_ids.len(),
+            "error": last_error.unwrap_or_else(|| "Failed to send Telegram test message".to_string())
+        })))
+    }
 }

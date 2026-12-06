@@ -35,8 +35,9 @@ export function MonitoringPage() {
   const language = useUiStore((s) => s.language);
   const isRu = language === 'ru';
   const [selectedNodeId, setSelectedNodeId] = useState<string>('');
+  const [historyRange, setHistoryRange] = useState<'1h' | '6h' | '24h' | '7d'>('1h');
   const [nodeHistory, setNodeHistory] = useState<
-    Array<{ time: string; cpu: number; mem: number }>
+    Array<{ time: string; cpu: number; mem: number; upMbps: number; downMbps: number }>
   >([]);
 
   const sseConnected = useTelemetryStream(selectedNodeId || undefined, true, (payload) => {
@@ -72,7 +73,43 @@ export function MonitoringPage() {
 
   useEffect(() => {
     setNodeHistory([]);
-  }, [selectedNodeId]);
+  }, [selectedNodeId, historyRange]);
+
+  const { data: historyData } = useQuery({
+    queryKey: ['monitoring-node-history', selectedNodeId, historyRange],
+    queryFn: () => monitoringApi.nodeHistory(selectedNodeId, historyRange),
+    enabled: Boolean(selectedNodeId),
+    refetchInterval: historyRange === '1h' ? 60_000 : 120_000,
+  });
+
+  useEffect(() => {
+    if (!historyData?.samples) return;
+    const mapped = historyData.samples.map((s) => {
+      const dt = new Date(s.recordedAt);
+      const timeLabel =
+        historyRange === '7d'
+          ? dt.toLocaleString([], { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })
+          : dt.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+      const cpu =
+        s.cpuUsage != null && Number.isFinite(s.cpuUsage)
+          ? Number(Math.max(0, Math.min(100, s.cpuUsage)).toFixed(1))
+          : 0;
+      const mem =
+        s.memUsage != null && Number.isFinite(s.memUsage)
+          ? Number(Math.max(0, Math.min(100, s.memUsage)).toFixed(1))
+          : 0;
+      const upMbps =
+        s.uploadBps != null && Number.isFinite(s.uploadBps)
+          ? Number(((Math.max(0, s.uploadBps) * 8) / 1_000_000).toFixed(2))
+          : 0;
+      const downMbps =
+        s.downloadBps != null && Number.isFinite(s.downloadBps)
+          ? Number(((Math.max(0, s.downloadBps) * 8) / 1_000_000).toFixed(2))
+          : 0;
+      return { time: timeLabel, cpu, mem, upMbps, downMbps };
+    });
+    setNodeHistory(mapped);
+  }, [historyData, historyRange]);
 
   const { data: nodeTelemetry } = useQuery({
     queryKey: ['monitoring-node', selectedNodeId],
@@ -85,20 +122,34 @@ export function MonitoringPage() {
   const activeNode = nodes.find((n) => n.id === selectedNodeId);
 
   useEffect(() => {
-    if (!m) return;
+    if (!m || historyRange !== '1h') return;
     const cpu = m.cpuUsage != null && Number.isFinite(m.cpuUsage) ? Math.max(0, Math.min(100, m.cpuUsage)) : null;
     const mem = m.memUsage != null && Number.isFinite(m.memUsage) ? Math.max(0, Math.min(100, m.memUsage)) : null;
     if (cpu === null && mem === null) return;
+    const upMbps =
+      m.uploadBps != null && Number.isFinite(m.uploadBps)
+        ? Number(((Math.max(0, m.uploadBps) * 8) / 1_000_000).toFixed(2))
+        : 0;
+    const downMbps =
+      m.downloadBps != null && Number.isFinite(m.downloadBps)
+        ? Number(((Math.max(0, m.downloadBps) * 8) / 1_000_000).toFixed(2))
+        : 0;
     const nowLabel = new Date().toLocaleTimeString([], {
       hour: '2-digit',
       minute: '2-digit',
       second: '2-digit',
     });
     setNodeHistory((prev) => [
-      ...prev.slice(-23),
-      { time: nowLabel, cpu: Number((cpu ?? 0).toFixed(1)), mem: Number((mem ?? 0).toFixed(1)) },
+      ...prev.slice(-119),
+      {
+        time: nowLabel,
+        cpu: Number((cpu ?? 0).toFixed(1)),
+        mem: Number((mem ?? 0).toFixed(1)),
+        upMbps,
+        downMbps,
+      },
     ]);
-  }, [m?.sampledAt, m?.cpuUsage, m?.memUsage]);
+  }, [m?.sampledAt, m?.cpuUsage, m?.memUsage, m?.uploadBps, m?.downloadBps, historyRange]);
 
   const hostCpu =
     host && host.cpu.usagePercent >= 0 ? Math.max(0, Math.min(100, host.cpu.usagePercent)) : null;
@@ -392,72 +443,169 @@ export function MonitoringPage() {
                 ))}
               </div>
 
-              {/* Live Rolling CPU/RAM Area Chart */}
-              {nodeHistory.length > 1 && (
-                <div className="rack-inset rounded-xl p-2 space-y-2">
-                  <div className="flex items-center justify-between text-xs">
-                    <span className="font-semibold">
-                      {isRu ? 'Динамика нагрузки CPU / RAM в реальном времени' : 'Live Rolling CPU / RAM Load'}
-                    </span>
-                    <span className="font-mono text-[11px] text-muted-foreground">
-                      {nodeHistory.length} {isRu ? 'точек (шаг 5с)' : 'samples (5s interval)'}
-                    </span>
-                  </div>
-                  <div className="h-44">
-                    <ResponsiveContainer width="100%" height="100%">
-                      <AreaChart data={nodeHistory}>
-                        <defs>
-                          <linearGradient id="monCpuGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
-                            <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
-                          </linearGradient>
-                          <linearGradient id="monMemGrad" x1="0" y1="0" x2="0" y2="1">
-                            <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.32} />
-                            <stop offset="95%" stopColor="#06b6d4" stopOpacity={0.02} />
-                          </linearGradient>
-                        </defs>
-                        <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
-                        <XAxis
-                          dataKey="time"
-                          tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
-                        />
-                        <YAxis
-                          domain={[0, 100]}
-                          width={36}
-                          tickFormatter={(v) => `${v}%`}
-                          tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
-                        />
-                        <Tooltip
-                          formatter={(v: number, name: string) => [
-                            `${v}%`,
-                            name === 'cpu' ? 'CPU' : 'RAM',
-                          ]}
-                          contentStyle={{
-                            backgroundColor: 'hsl(var(--popover))',
-                            borderColor: 'hsl(var(--border))',
-                            borderRadius: '10px',
-                            fontSize: '12px',
-                          }}
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="cpu"
-                          stroke="#10b981"
-                          strokeWidth={2}
-                          fill="url(#monCpuGrad)"
-                        />
-                        <Area
-                          type="monotone"
-                          dataKey="mem"
-                          stroke="#06b6d4"
-                          strokeWidth={2}
-                          fill="url(#monMemGrad)"
-                        />
-                      </AreaChart>
-                    </ResponsiveContainer>
+              {/* Historical + Live CPU/RAM and Network Charts */}
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <span className="text-xs font-semibold">
+                    {isRu ? 'История телеметрии ноды' : 'Node Telemetry History'}
+                  </span>
+                  <div className="inline-flex items-center rounded-lg border border-border/80 bg-background/60 p-0.5 text-[11px]">
+                    {(['1h', '6h', '24h', '7d'] as const).map((rangeOpt) => (
+                      <button
+                        key={rangeOpt}
+                        type="button"
+                        onClick={() => setHistoryRange(rangeOpt)}
+                        className={cn(
+                          'rounded-md px-2.5 py-1 font-mono font-medium transition-colors',
+                          historyRange === rangeOpt
+                            ? 'bg-primary text-primary-foreground shadow-sm'
+                            : 'text-muted-foreground hover:text-foreground',
+                        )}
+                      >
+                        {rangeOpt}
+                      </button>
+                    ))}
                   </div>
                 </div>
-              )}
+
+                {nodeHistory.length > 1 ? (
+                  <div className="grid gap-3 lg:grid-cols-2">
+                    <div className="rack-inset rounded-xl p-2 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">
+                          {isRu ? 'Нагрузка CPU / RAM (%)' : 'CPU / RAM Load (%)'}
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          {nodeHistory.length} {isRu ? 'точек' : 'samples'} ({historyRange})
+                        </span>
+                      </div>
+                      <div className="h-44">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={nodeHistory}>
+                            <defs>
+                              <linearGradient id="monCpuGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#10b981" stopOpacity={0.35} />
+                                <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                              </linearGradient>
+                              <linearGradient id="monMemGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.32} />
+                                <stop offset="95%" stopColor="#06b6d4" stopOpacity={0.02} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                            <XAxis
+                              dataKey="time"
+                              tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
+                            />
+                            <YAxis
+                              domain={[0, 100]}
+                              width={36}
+                              tickFormatter={(v) => `${v}%`}
+                              tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
+                            />
+                            <Tooltip
+                              formatter={(v: number, name: string) => [
+                                `${v}%`,
+                                name === 'cpu' ? 'CPU' : 'RAM',
+                              ]}
+                              contentStyle={{
+                                backgroundColor: 'hsl(var(--popover))',
+                                borderColor: 'hsl(var(--border))',
+                                borderRadius: '10px',
+                                fontSize: '12px',
+                              }}
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="cpu"
+                              stroke="#10b981"
+                              strokeWidth={2}
+                              fill="url(#monCpuGrad)"
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="mem"
+                              stroke="#06b6d4"
+                              strokeWidth={2}
+                              fill="url(#monMemGrad)"
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+
+                    <div className="rack-inset rounded-xl p-2 space-y-2">
+                      <div className="flex items-center justify-between text-xs">
+                        <span className="font-semibold">
+                          {isRu ? 'Сетевой трафик (Мбит/с)' : 'Network Throughput (Mbps)'}
+                        </span>
+                        <span className="font-mono text-[11px] text-muted-foreground">
+                          <span className="text-cyan-400">↓ Down</span> ·{' '}
+                          <span className="text-emerald-400">↑ Up</span>
+                        </span>
+                      </div>
+                      <div className="h-44">
+                        <ResponsiveContainer width="100%" height="100%">
+                          <AreaChart data={nodeHistory}>
+                            <defs>
+                              <linearGradient id="monDownGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#06b6d4" stopOpacity={0.35} />
+                                <stop offset="95%" stopColor="#06b6d4" stopOpacity={0.02} />
+                              </linearGradient>
+                              <linearGradient id="monUpGrad" x1="0" y1="0" x2="0" y2="1">
+                                <stop offset="5%" stopColor="#10b981" stopOpacity={0.32} />
+                                <stop offset="95%" stopColor="#10b981" stopOpacity={0.02} />
+                              </linearGradient>
+                            </defs>
+                            <CartesianGrid strokeDasharray="3 3" stroke="hsl(var(--border))" />
+                            <XAxis
+                              dataKey="time"
+                              tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
+                            />
+                            <YAxis
+                              width={44}
+                              tickFormatter={(v) => `${v}`}
+                              tick={{ fontSize: 10, fill: 'hsl(var(--muted-foreground))' }}
+                            />
+                            <Tooltip
+                              formatter={(v: number, name: string) => [
+                                `${v} Mbps`,
+                                name === 'downMbps' ? (isRu ? 'Загрузка' : 'Download') : (isRu ? 'Отдача' : 'Upload'),
+                              ]}
+                              contentStyle={{
+                                backgroundColor: 'hsl(var(--popover))',
+                                borderColor: 'hsl(var(--border))',
+                                borderRadius: '10px',
+                                fontSize: '12px',
+                              }}
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="downMbps"
+                              stroke="#06b6d4"
+                              strokeWidth={2}
+                              fill="url(#monDownGrad)"
+                            />
+                            <Area
+                              type="monotone"
+                              dataKey="upMbps"
+                              stroke="#10b981"
+                              strokeWidth={2}
+                              fill="url(#monUpGrad)"
+                            />
+                          </AreaChart>
+                        </ResponsiveContainer>
+                      </div>
+                    </div>
+                  </div>
+                ) : (
+                  <div className="rack-inset rounded-xl px-3 py-4 text-center text-xs text-muted-foreground">
+                    {isRu
+                      ? `Недостаточно сохранённых точек за ${historyRange} для построения графика.`
+                      : `Collecting telemetry samples for the ${historyRange} window...`}
+                  </div>
+                )}
+              </div>
             </div>
           )}
         </CardContent>

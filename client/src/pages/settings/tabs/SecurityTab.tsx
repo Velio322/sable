@@ -1,8 +1,8 @@
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { startRegistration, browserSupportsWebAuthn } from '@simplewebauthn/browser';
 import { QRCodeSVG } from 'qrcode.react';
-import { KeyRound, Plus, Shield, Trash2 } from 'lucide-react';
+import { KeyRound, Plus, Send, Shield, Trash2, Unlink } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -18,7 +18,8 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { RackEmptyState } from '@/components/ui/PagePrimitives';
 import { TabsContent } from '@/components/ui/tabs';
-import { authApi, getApiErrorMessage } from '@/lib/api';
+import { authApi, getApiErrorMessage, publicConfigApi } from '@/lib/api';
+import type { TelegramOAuthPayload } from '@/types';
 import { formatDateTime } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useAuthStore, useUiStore } from '@/lib/store';
@@ -42,6 +43,70 @@ export function SettingsSecurityTab() {
   const [newPassword, setNewPassword] = useState('');
 
   const [passkeyName, setPasskeyName] = useState('');
+  const tgLinkRef = useRef<HTMLDivElement | null>(null);
+
+  const { data: publicConfig } = useQuery({
+    queryKey: ['public-config'],
+    queryFn: () => publicConfigApi.get(),
+  });
+
+  const unlinkTgMut = useMutation({
+    mutationFn: () => authApi.unlinkTelegram(),
+    onSuccess: async () => {
+      await loadUser();
+      toast({
+        title: isRu ? 'Telegram отвязан' : 'Telegram unlinked',
+        variant: 'success',
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка отвязки' : 'Unlink failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
+  useEffect(() => {
+    const bot = publicConfig?.telegramBotUsername?.trim();
+    const container = tgLinkRef.current;
+    if (!bot || !container || user?.telegramId) return;
+
+    const win = window as unknown as {
+      onTelegramLinkAuth?: (tgUser: TelegramOAuthPayload) => void;
+    };
+    win.onTelegramLinkAuth = async (tgUser: TelegramOAuthPayload) => {
+      try {
+        await authApi.linkTelegram(tgUser);
+        await loadUser();
+        toast({
+          title: isRu ? 'Telegram привязан' : 'Telegram linked',
+          variant: 'success',
+        });
+      } catch (err) {
+        toast({
+          title: isRu ? 'Не удалось привязать Telegram' : 'Telegram link failed',
+          description: getApiErrorMessage(err),
+          variant: 'destructive',
+        });
+      }
+    };
+
+    const script = document.createElement('script');
+    script.src = 'https://telegram.org/js/telegram-widget.js?22';
+    script.async = true;
+    script.setAttribute('data-telegram-login', bot);
+    script.setAttribute('data-size', 'medium');
+    script.setAttribute('data-onauth', 'onTelegramLinkAuth(user)');
+    script.setAttribute('data-request-access', 'write');
+    container.innerHTML = '';
+    container.appendChild(script);
+
+    return () => {
+      delete win.onTelegramLinkAuth;
+      if (container) container.innerHTML = '';
+    };
+  }, [publicConfig?.telegramBotUsername, user?.telegramId, loadUser, isRu]);
 
   const { data: passkeys = [] } = useQuery({
     queryKey: ['passkeys'],
@@ -286,6 +351,56 @@ export function SettingsSecurityTab() {
                     </div>
                   ))}
                 </div>
+              )}
+            </CardContent>
+          </Card>
+
+          <Card>
+            <CardHeader>
+              <CardTitle className="flex items-center gap-2 text-base">
+                <Send className="h-4 w-4 text-sky-400" />
+                {isRu ? 'Привязка Telegram OAuth' : 'Telegram Account Linking'}
+              </CardTitle>
+              <CardDescription>
+                {isRu
+                  ? 'Привяжите ваш Telegram для быстрого входа через Login Widget.'
+                  : 'Link your Telegram account to sign in quickly via the Telegram Login Widget.'}
+              </CardDescription>
+            </CardHeader>
+            <CardContent className="space-y-3">
+              {user?.telegramId ? (
+                <div className="flex flex-wrap items-center justify-between gap-3 rounded-lg border border-emerald-500/30 bg-emerald-500/5 px-3 py-2.5 text-sm">
+                  <div className="flex items-center gap-2">
+                    <Badge variant="success">{isRu ? 'Привязан' : 'Linked'}</Badge>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      ID: {String(user.telegramId)}
+                    </span>
+                  </div>
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    onClick={() => unlinkTgMut.mutate()}
+                    loading={unlinkTgMut.isPending}
+                  >
+                    <Unlink className="h-3.5 w-3.5" />
+                    {isRu ? 'Отвязать Telegram' : 'Unlink Telegram'}
+                  </Button>
+                </div>
+              ) : publicConfig?.telegramBotUsername?.trim() ? (
+                <div className="space-y-2">
+                  <p className="text-xs text-muted-foreground">
+                    {isRu
+                      ? `Нажмите на виджет ниже для привязки аккаунта через @${publicConfig.telegramBotUsername.trim()}:`
+                      : `Use the widget below to link your account via @${publicConfig.telegramBotUsername.trim()}:`}
+                  </p>
+                  <div ref={tgLinkRef} data-testid="telegram-link-widget" />
+                </div>
+              ) : (
+                <p className="text-xs text-muted-foreground">
+                  {isRu
+                    ? 'Сначала укажите Username бота (telegram_bot_username) во вкладке Telegram.'
+                    : 'Configure Telegram Bot Username in the Telegram settings tab to enable account linking.'}
+                </p>
               )}
             </CardContent>
           </Card>

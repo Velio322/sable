@@ -369,6 +369,16 @@ struct SubDeliverySettings {
     use_panel_srs_proxy: bool,
     #[serde(default)]
     require_hwid: bool,
+    #[serde(default)]
+    profile_title: String,
+    #[serde(default)]
+    update_interval: Option<u32>,
+    #[serde(default)]
+    support_url: String,
+    #[serde(default)]
+    announce: String,
+    #[serde(default)]
+    routing_url: String,
 }
 
 fn value_as_string(v: &Value) -> String {
@@ -409,6 +419,11 @@ async fn load_sub_delivery_settings(state: &AppState) -> SubDeliverySettings {
         "sub_remote_dns_type",
         "sub_use_panel_srs_proxy",
         "sub_require_hwid",
+        "sub_profile_title",
+        "sub_update_interval",
+        "sub_support_url",
+        "sub_announce",
+        "sub_routing_url",
     ])
     .fetch_all(&state.db)
     .await
@@ -428,6 +443,15 @@ async fn load_sub_delivery_settings(state: &AppState) -> SubDeliverySettings {
                 "sub_remote_dns_type" => cfg.remote_dns_type = value_as_string(&v),
                 "sub_use_panel_srs_proxy" => cfg.use_panel_srs_proxy = value_as_bool(&v),
                 "sub_require_hwid" => cfg.require_hwid = value_as_bool(&v),
+                "sub_profile_title" => cfg.profile_title = value_as_string(&v),
+                "sub_update_interval" => {
+                    if let Ok(hours) = value_as_string(&v).parse::<u32>() {
+                        cfg.update_interval = Some(hours.clamp(1, 168));
+                    }
+                }
+                "sub_support_url" => cfg.support_url = value_as_string(&v),
+                "sub_announce" => cfg.announce = value_as_string(&v),
+                "sub_routing_url" => cfg.routing_url = value_as_string(&v),
                 _ => {}
             }
         }
@@ -1127,7 +1151,7 @@ pub(crate) async fn get_subscription(
         }
     };
 
-    let info = build_user_info(
+    let mut info = build_user_info(
         username.clone(),
         uuid.clone(),
         upload_traffic,
@@ -1136,6 +1160,21 @@ pub(crate) async fn get_subscription(
         expire_at,
         state.cfg.sub_url.clone(),
     );
+    if !delivery.profile_title.is_empty() {
+        info.profile_title = Some(delivery.profile_title.clone());
+    }
+    if let Some(iv) = delivery.update_interval {
+        info.update_interval = Some(iv);
+    }
+    if !delivery.support_url.is_empty() {
+        info.support_url = Some(delivery.support_url.clone());
+    }
+    if !delivery.announce.is_empty() {
+        info.announce = Some(delivery.announce.clone());
+    }
+    if !delivery.routing_url.is_empty() {
+        info.routing_url = Some(delivery.routing_url.clone());
+    }
 
     if raw_flag.is_none() && is_browser_request(&headers, ua_str, profile) {
         let entries = match load_client_entries(&state, &client_id, &uuid, &protocols_val).await {
@@ -1172,7 +1211,13 @@ pub(crate) async fn get_subscription(
             200,
             hwid_str.clone(),
         );
-        let html = crate::api::sub_page::render_landing_html_with_happ(
+        let branding = crate::api::branding::load_branding(&state).await;
+        let page_opts = crate::api::sub_page::SubPageBranding {
+            panel_name: branding.panel_name,
+            logo_url: branding.logo_url,
+            support_url: (!delivery.support_url.is_empty()).then(|| delivery.support_url.clone()),
+        };
+        let html = crate::api::sub_page::render_landing_html_with_options(
             &username,
             &state.cfg.sub_url,
             &sub_token,
@@ -1182,6 +1227,7 @@ pub(crate) async fn get_subscription(
             &entries,
             &info,
             happ_override.as_deref(),
+            &page_opts,
         );
         return (
             StatusCode::OK,

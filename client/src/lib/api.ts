@@ -344,9 +344,13 @@ export const clientsApi = {
     page?: number;
     limit?: number;
     banned?: string;
+    statusFilter?: string;
+    planId?: string;
     protocol?: string;
     nodeId?: string;
     pinnedOnly?: boolean;
+    sort?: string;
+    order?: string;
     sortBy?: string;
     sortOrder?: string;
   }): Promise<{ data: Client[]; total: number; page: number; pages: number; limit: number }> => {
@@ -468,8 +472,19 @@ export const clientsApi = {
     return data;
   },
   bulkAction: async (payload: {
-    action: 'ban' | 'unban' | 'reset_traffic' | 'delete' | 'assign_plan' | 'assign_nodes';
+    action:
+      | 'ban'
+      | 'unban'
+      | 'reset_traffic'
+      | 'delete'
+      | 'assign_plan'
+      | 'assign_nodes'
+      | 'extend'
+      | 'add_traffic'
+      | 'reset_hwid';
     clientIds: string[];
+    days?: number;
+    trafficGb?: number;
     planId?: string;
     nodeIds?: string[];
     nodeMode?: 'replace' | 'add' | 'remove' | 'all';
@@ -1114,6 +1129,25 @@ export const monitoringApi = {
     const { data } = await api.get(`/monitoring/nodes/${id}`);
     return data;
   },
+  nodeHistory: async (
+    id: string,
+    range: '1h' | '6h' | '24h' | '7d' = '1h',
+  ): Promise<{
+    nodeId: string;
+    range: string;
+    samples: Array<{
+      recordedAt: string;
+      cpuUsage: number | null;
+      memUsage: number | null;
+      tcpConnections: number | null;
+      udpSockets: number | null;
+      uploadBps: number | null;
+      downloadBps: number | null;
+    }>;
+  }> => {
+    const { data } = await api.get(`/monitoring/nodes/${id}/history`, { params: { range } });
+    return data;
+  },
 };
 
 export const auditApi = {
@@ -1157,6 +1191,16 @@ export const settingsApi = {
   },
   update: async (settings: Record<string, string>): Promise<void> => {
     await api.put('/settings', { settings });
+  },
+  testTelegram: async (): Promise<{
+    success: boolean;
+    sent?: number;
+    total?: number;
+    notificationsEnabled?: boolean;
+    error?: string;
+  }> => {
+    const { data } = await api.post('/settings/telegram/test');
+    return data;
   },
 };
 

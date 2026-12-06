@@ -3,14 +3,20 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  ArrowDown,
   ArrowRightLeft,
+  ArrowUp,
   Ban,
+  CalendarPlus,
   CheckCircle2,
+  Download,
   Plus,
+  PlusCircle,
   RotateCcw,
   Search,
   Server,
   ShieldAlert,
+  Smartphone,
   Trash2,
   Upload,
   Users,
@@ -37,7 +43,7 @@ import { MigratePanelModal } from '@/components/modals/MigratePanelModal';
 import { BulkAssignNodesModal } from '@/components/modals/BulkAssignNodesModal';
 import { ClientRow } from '@/pages/clients/components/ClientRow';
 import { ClientBladeCard } from '@/pages/clients/components/ClientBladeCard';
-import { clientsApi, dashboardApi, getApiErrorMessage, nodesApi, plansApi } from '@/lib/api';
+import { clientsApi, dashboardApi, getApiErrorMessage, nodesApi, plansApi, publicConfigApi } from '@/lib/api';
 import { PROTOCOLS, cn, formatBytes } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
@@ -59,16 +65,30 @@ export function ClientsPage() {
   const [bannedFilter, setBannedFilter] = useState<string>(
     () => searchParams.get('banned') || 'all',
   );
+  const [statusFilter, setStatusFilter] = useState<string>(
+    () => searchParams.get('status') || 'all',
+  );
+  const [planFilter, setPlanFilter] = useState<string>(() => searchParams.get('plan') || 'all');
   const [protocolFilter, setProtocolFilter] = useState<string>(
     () => searchParams.get('protocol') || 'all',
   );
   const [nodeFilter, setNodeFilter] = useState<string>(() => searchParams.get('node') || 'all');
+  const [sortBy, setSortBy] = useState<string>(() => searchParams.get('sort') || 'createdAt');
+  const [sortOrder, setSortOrder] = useState<'desc' | 'asc'>(() =>
+    searchParams.get('order') === 'asc' ? 'asc' : 'desc',
+  );
+  const [pageSize, setPageSize] = useState<number>(() => {
+    const raw = Number(searchParams.get('limit'));
+    return raw === 50 || raw === 100 ? raw : 20;
+  });
   const [page, setPage] = useState<number>(() => {
     const raw = Number(searchParams.get('page'));
     return Number.isFinite(raw) && raw >= 1 ? Math.floor(raw) : 1;
   });
   const [selectedIds, setSelectedIds] = useState<string[]>([]);
   const [copiedUuidId, copyUuidId] = useCopyFeedback();
+  const [copiedSubId, copySubId] = useCopyFeedback();
+  const [exportingCsv, setExportingCsv] = useState(false);
   const [bulkPlanId, setBulkPlanId] = useState('none');
 
   const [createOpen, setCreateOpen] = useState(false);
@@ -97,10 +117,20 @@ export function ClientsPage() {
     else next.delete('q');
     if (bannedFilter !== 'all') next.set('banned', bannedFilter);
     else next.delete('banned');
+    if (statusFilter !== 'all') next.set('status', statusFilter);
+    else next.delete('status');
+    if (planFilter !== 'all') next.set('plan', planFilter);
+    else next.delete('plan');
     if (protocolFilter !== 'all') next.set('protocol', protocolFilter);
     else next.delete('protocol');
     if (nodeFilter !== 'all') next.set('node', nodeFilter);
     else next.delete('node');
+    if (sortBy !== 'createdAt') next.set('sort', sortBy);
+    else next.delete('sort');
+    if (sortOrder !== 'desc') next.set('order', sortOrder);
+    else next.delete('order');
+    if (pageSize !== 20) next.set('limit', String(pageSize));
+    else next.delete('limit');
     if (page > 1) next.set('page', String(page));
     else next.delete('page');
     if (next.toString() !== searchParams.toString()) {
@@ -112,10 +142,20 @@ export function ClientsPage() {
     viewMode,
     debouncedSearch,
     bannedFilter,
+    statusFilter,
+    planFilter,
     protocolFilter,
     nodeFilter,
+    sortBy,
+    sortOrder,
+    pageSize,
     page,
   ]);
+
+  const { data: publicConfig } = useQuery({
+    queryKey: ['public-config'],
+    queryFn: () => publicConfigApi.get(),
+  });
 
   const { data: overview } = useQuery({
     queryKey: ['dashboard-overview'],
@@ -140,18 +180,34 @@ export function ClientsPage() {
 
   useEffect(() => {
     setSelectedIds([]);
-  }, [debouncedSearch, bannedFilter, protocolFilter, nodeFilter, page]);
+  }, [debouncedSearch, bannedFilter, statusFilter, planFilter, protocolFilter, nodeFilter, sortBy, sortOrder, pageSize, page]);
 
   const { data: res, isLoading } = useQuery({
-    queryKey: ['clients', debouncedSearch, bannedFilter, protocolFilter, nodeFilter, page],
+    queryKey: [
+      'clients',
+      debouncedSearch,
+      bannedFilter,
+      statusFilter,
+      planFilter,
+      protocolFilter,
+      nodeFilter,
+      sortBy,
+      sortOrder,
+      pageSize,
+      page,
+    ],
     queryFn: () =>
       clientsApi.list({
         search: debouncedSearch.trim() || undefined,
         banned: bannedFilter === 'all' ? undefined : bannedFilter,
+        statusFilter: statusFilter === 'all' ? undefined : statusFilter,
+        planId: planFilter === 'all' ? undefined : planFilter,
         protocol: protocolFilter === 'all' ? undefined : protocolFilter,
         nodeId: nodeFilter === 'all' ? undefined : nodeFilter,
+        sort: sortBy,
+        order: sortOrder,
         page,
-        limit: 20,
+        limit: pageSize,
       }),
   });
 
@@ -259,13 +315,25 @@ export function ClientsPage() {
 
   const bulkMut = useMutation({
     mutationFn: (payload: {
-      action: 'ban' | 'unban' | 'reset_traffic' | 'delete' | 'assign_plan';
+      action:
+        | 'ban'
+        | 'unban'
+        | 'reset_traffic'
+        | 'delete'
+        | 'assign_plan'
+        | 'extend'
+        | 'add_traffic'
+        | 'reset_hwid';
       planId?: string;
+      days?: number;
+      trafficGb?: number;
     }) =>
       clientsApi.bulkAction({
         action: payload.action,
         clientIds: selectedIds,
         planId: payload.planId,
+        days: payload.days,
+        trafficGb: payload.trafficGb,
       }),
     onSuccess: (out) => {
       setConfirmBulkDelete(false);
@@ -279,6 +347,42 @@ export function ClientsPage() {
     onError: (err) =>
       toast({
         title: isRu ? 'Массовая операция не удалась' : 'Bulk action failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
+  const quickExtendMut = useMutation({
+    mutationFn: (clientId: string) =>
+      clientsApi.bulkAction({ action: 'extend', clientIds: [clientId], days: 30 }),
+    onSuccess: () => {
+      invalidate();
+      toast({
+        title: isRu ? 'Срок продлён на +30 дней' : 'Extended expiry by +30 days',
+        variant: 'success',
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка продления' : 'Extend failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
+  const quickAddTrafficMut = useMutation({
+    mutationFn: (clientId: string) =>
+      clientsApi.bulkAction({ action: 'add_traffic', clientIds: [clientId], trafficGb: 50 }),
+    onSuccess: () => {
+      invalidate();
+      toast({
+        title: isRu ? 'Добавлено +50 ГБ трафика' : 'Added +50 GB traffic quota',
+        variant: 'success',
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка добавления трафика' : 'Add traffic failed',
         description: getApiErrorMessage(err),
         variant: 'destructive',
       }),
@@ -304,6 +408,100 @@ export function ClientsPage() {
         title: isRu ? 'Не удалось скопировать' : 'Copy failed',
         variant: 'destructive',
       });
+    }
+  };
+
+  const buildSubUrl = (subToken: string) => {
+    const base = (publicConfig?.subUrl || window.location.origin).replace(/\/+$/, '');
+    return `${base}/sub/${subToken}`;
+  };
+
+  const handleCopySubUrl = async (c: Client) => {
+    try {
+      await copySubId(buildSubUrl(c.subToken), c.id);
+      toast({
+        title: isRu ? 'Ссылка подписки скопирована' : 'Subscription URL copied',
+        variant: 'success',
+      });
+    } catch {
+      toast({
+        title: isRu ? 'Не удалось скопировать' : 'Copy failed',
+        variant: 'destructive',
+      });
+    }
+  };
+
+  const handleExportCsv = async () => {
+    setExportingCsv(true);
+    try {
+      const baseParams = {
+        search: debouncedSearch.trim() || undefined,
+        banned: bannedFilter === 'all' ? undefined : bannedFilter,
+        statusFilter: statusFilter === 'all' ? undefined : statusFilter,
+        planId: planFilter === 'all' ? undefined : planFilter,
+        protocol: protocolFilter === 'all' ? undefined : protocolFilter,
+        nodeId: nodeFilter === 'all' ? undefined : nodeFilter,
+        sort: sortBy,
+        order: sortOrder,
+      };
+      const first = await clientsApi.list({ ...baseParams, page: 1, limit: 100 });
+      const rows: Client[] = [...first.data];
+      const maxPages = Math.min(first.pages || 1, 5);
+      for (let p = 2; p <= maxPages; p += 1) {
+        const nextPage = await clientsApi.list({ ...baseParams, page: p, limit: 100 });
+        rows.push(...nextPage.data);
+      }
+
+      const esc = (v: unknown) => {
+        const s = v == null ? '' : String(v);
+        return `"${s.replace(/"/g, '""')}"`;
+      };
+      const header = [
+        'username',
+        'email',
+        'status',
+        'plan',
+        'usedTrafficBytes',
+        'trafficLimitBytes',
+        'expireAt',
+        'lastActiveAt',
+        'subUrl',
+      ].join(',');
+      const body = rows.map((c) =>
+        [
+          esc(c.username),
+          esc(c.email ?? ''),
+          esc(c.banned ? 'BANNED' : c.onHold ? 'ON_HOLD' : 'ACTIVE'),
+          esc(c.plan?.name ?? ''),
+          esc(c.usedTraffic ?? 0),
+          esc(c.trafficLimit ?? 0),
+          esc(c.expireAt ?? ''),
+          esc(c.lastActiveAt ?? ''),
+          esc(buildSubUrl(c.subToken)),
+        ].join(','),
+      );
+      const csvText = `\uFEFF${[header, ...body].join('\n')}`;
+      const blob = new Blob([csvText], { type: 'text/csv;charset=utf-8;' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = `sable-clients-${new Date().toISOString().slice(0, 10)}.csv`;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+      toast({
+        title: isRu ? `Экспортировано: ${rows.length}` : `Exported ${rows.length} client(s)`,
+        variant: 'success',
+      });
+    } catch (err) {
+      toast({
+        title: isRu ? 'Ошибка экспорта CSV' : 'CSV export failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    } finally {
+      setExportingCsv(false);
     }
   };
 
@@ -342,6 +540,10 @@ export function ClientsPage() {
         actions={
           <>
             <ViewModeToggle value={viewMode} onChange={setViewMode} isRu={isRu} />
+            <Button variant="outline" size="sm" onClick={handleExportCsv} loading={exportingCsv}>
+              <Download className="h-4 w-4" />
+              {isRu ? 'Экспорт CSV' : 'Export CSV'}
+            </Button>
             <Button variant="outline" size="sm" onClick={() => setCsvOpen(true)}>
               <Upload className="h-4 w-4" />
               {t('clients.importCsv')}
@@ -411,6 +613,27 @@ export function ClientsPage() {
               onClick={() => bulkMut.mutate({ action: 'reset_traffic' })}
             >
               <RotateCcw className="h-3.5 w-3.5" /> {t('clients.resetTraffic')}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulkMut.mutate({ action: 'extend', days: 30 })}
+            >
+              <CalendarPlus className="h-3.5 w-3.5 text-emerald-400" /> +30d
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulkMut.mutate({ action: 'add_traffic', trafficGb: 50 })}
+            >
+              <PlusCircle className="h-3.5 w-3.5 text-cyan-400" /> +50 GB
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              onClick={() => bulkMut.mutate({ action: 'reset_hwid' })}
+            >
+              <Smartphone className="h-3.5 w-3.5 text-amber-400" /> {isRu ? 'Сброс HWID' : 'Reset HWID'}
             </Button>
             <div className="flex items-center gap-1.5">
               <div className="w-40">
@@ -532,6 +755,105 @@ export function ClientsPage() {
                   </SelectContent>
                 </Select>
               </div>
+              <div className="w-40">
+                <Select
+                  value={statusFilter}
+                  onValueChange={(v) => {
+                    setStatusFilter(v);
+                    setPage(1);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{isRu ? 'Любой статус' : 'All Conditions'}</SelectItem>
+                    <SelectItem value="expired">{isRu ? 'Истёкшие' : 'Expired'}</SelectItem>
+                    <SelectItem value="expiring">{isRu ? 'Истекают (7д)' : 'Expiring (7d)'}</SelectItem>
+                    <SelectItem value="over_quota">{isRu ? 'Превышен трафик' : 'Over Quota'}</SelectItem>
+                    <SelectItem value="on_hold">On Hold</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="w-40">
+                <Select
+                  value={planFilter}
+                  onValueChange={(v) => {
+                    setPlanFilter(v);
+                    setPage(1);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{isRu ? 'Все тарифы' : 'All Plans'}</SelectItem>
+                    <SelectItem value="__none__">{isRu ? 'Без тарифа' : 'No Plan'}</SelectItem>
+                    {plans.map((p) => (
+                      <SelectItem key={p.id} value={p.id}>
+                        {p.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              <div className="flex items-center gap-1">
+                <div className="w-36">
+                  <Select
+                    value={sortBy}
+                    onValueChange={(v) => {
+                      setSortBy(v);
+                      setPage(1);
+                    }}
+                  >
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="createdAt">{isRu ? 'Создан' : 'Created'}</SelectItem>
+                      <SelectItem value="username">{isRu ? 'Имя' : 'Username'}</SelectItem>
+                      <SelectItem value="usedTraffic">{isRu ? 'Трафик' : 'Used Traffic'}</SelectItem>
+                      <SelectItem value="expireAt">{isRu ? 'Истекает' : 'Expires'}</SelectItem>
+                      <SelectItem value="lastActiveAt">{isRu ? 'Последний онлайн' : 'Last Online'}</SelectItem>
+                    </SelectContent>
+                  </Select>
+                </div>
+                <Button
+                  type="button"
+                  size="icon"
+                  variant="outline"
+                  onClick={() => {
+                    setSortOrder((o) => (o === 'desc' ? 'asc' : 'desc'));
+                    setPage(1);
+                  }}
+                  title={sortOrder === 'desc' ? (isRu ? 'По убыванию' : 'Descending') : (isRu ? 'По возрастанию' : 'Ascending')}
+                  aria-label="Toggle sort order"
+                >
+                  {sortOrder === 'desc' ? (
+                    <ArrowDown className="h-4 w-4" />
+                  ) : (
+                    <ArrowUp className="h-4 w-4" />
+                  )}
+                </Button>
+              </div>
+              <div className="w-24">
+                <Select
+                  value={String(pageSize)}
+                  onValueChange={(v) => {
+                    setPageSize(Number(v));
+                    setPage(1);
+                  }}
+                >
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="20">20 / стр</SelectItem>
+                    <SelectItem value="50">50 / стр</SelectItem>
+                    <SelectItem value="100">100 / стр</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
             </div>
           </div>
         </CardHeader>
@@ -567,8 +889,12 @@ export function ClientsPage() {
               client={client}
               selected={selectedIds.includes(client.id)}
               copiedUuid={copiedUuidId === client.id}
+              copiedSubUrl={copiedSubId === client.id}
               onToggleSelect={() => toggleSelect(client.id)}
               onCopyUuid={() => handleCopyUuid(client)}
+              onCopySubUrl={() => handleCopySubUrl(client)}
+              onQuickExtend={() => quickExtendMut.mutate(client.id)}
+              onQuickAddTraffic={() => quickAddTrafficMut.mutate(client.id)}
               onOpenSubscription={() => setSubClient(client)}
               onEdit={() => openEdit(client, 'profile')}
               onEditNodes={() => openEdit(client, 'nodes')}
@@ -598,6 +924,7 @@ export function ClientsPage() {
                     <th className="py-1.5 px-2">{t('clients.colTraffic')}</th>
                     <th className="py-1.5 px-2">{t('clients.colExpires')}</th>
                     <th className="py-1.5 px-2">{t('common.status')}</th>
+                    <th className="py-1.5 px-2">{isRu ? 'Онлайн' : 'Last Online'}</th>
                     <th className="py-1.5 px-2 text-right">{t('common.actions')}</th>
                   </tr>
                 </thead>
@@ -608,8 +935,12 @@ export function ClientsPage() {
                       client={client}
                       selected={selectedIds.includes(client.id)}
                       copiedUuid={copiedUuidId === client.id}
+                      copiedSubUrl={copiedSubId === client.id}
                       onToggleSelect={() => toggleSelect(client.id)}
                       onCopyUuid={() => handleCopyUuid(client)}
+                      onCopySubUrl={() => handleCopySubUrl(client)}
+                      onQuickExtend={() => quickExtendMut.mutate(client.id)}
+                      onQuickAddTraffic={() => quickAddTrafficMut.mutate(client.id)}
                       onOpenSubscription={() => setSubClient(client)}
                       onEdit={() => openEdit(client, 'profile')}
                       onEditNodes={() => openEdit(client, 'nodes')}
