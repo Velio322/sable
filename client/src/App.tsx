@@ -24,6 +24,7 @@ const SessionsExplorerPage = lazy(() =>
 );
 const InspectorsPage = lazy(() => import('@/pages/InspectorsPage').then((m) => ({ default: m.InspectorsPage })));
 const PlansPage = lazy(() => import('@/pages/PlansPage').then((m) => ({ default: m.PlansPage })));
+const SquadsPage = lazy(() => import('@/pages/SquadsPage').then((m) => ({ default: m.SquadsPage })));
 const ResellersPage = lazy(() => import('@/pages/ResellersPage').then((m) => ({ default: m.ResellersPage })));
 const SubscriptionTemplatesPage = lazy(() =>
   import('@/pages/SubscriptionTemplatesPage').then((m) => ({ default: m.SubscriptionTemplatesPage })),
@@ -100,6 +101,7 @@ export function App() {
             <Route path="/hwid-inspector" element={<InspectorsPage />} />
             <Route path="/torrent-blocker" element={<InspectorsPage />} />
             <Route path="/plans" element={<PlansPage />} />
+            <Route path="/squads" element={<SquadsPage />} />
             <Route path="/resellers" element={<ResellersPage />} />
             <Route path="/templates" element={<SubscriptionTemplatesPage />} />
             <Route path="/srr" element={<SrrRulesPage />} />

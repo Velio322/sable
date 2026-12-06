@@ -60,11 +60,20 @@ fn apply_sub_headers(
     format: SubFormat,
     profile: ClientProfile,
     hwid_headers: Option<(i32, i64)>,
+    ext_headers: &[(String, String)],
 ) -> Response {
     for (k, v) in subscription::headers(info, format, profile) {
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(&v),
+        ) {
+            res.headers_mut().insert(name, val);
+        }
+    }
+    for (k, v) in ext_headers {
+        if let (Ok(name), Ok(val)) = (
+            HeaderName::from_bytes(k.as_bytes()),
+            HeaderValue::from_str(v),
         ) {
             res.headers_mut().insert(name, val);
         }
@@ -89,6 +98,7 @@ fn build_sub_cache_key(
     matched_rule_ids: &[String],
     override_format: Option<SubFormat>,
     template_id: Option<&str>,
+    external_squad_id: Option<&str>,
 ) -> String {
     let rules = if matched_rule_ids.is_empty() {
         "none".to_string()
@@ -104,7 +114,11 @@ fn build_sub_cache_key(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("default");
-    format!("sub:{sub_token}:{format:?}:{profile:?}:srr={rules}:fmt={ofmt}:tpl={tpl}")
+    let esq = external_squad_id
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("none");
+    format!("sub:{sub_token}:{format:?}:{profile:?}:srr={rules}:fmt={ofmt}:tpl={tpl}:esq={esq}")
 }
 
 fn compute_sub_etag(body: &str, content_type: &str) -> String {
@@ -145,10 +159,11 @@ fn etag_matches(if_none_match: Option<&str>, etag: &str) -> bool {
 fn attach_rendered_headers(
     res: &mut Response,
     extra: &[(String, String)],
+    ext_headers: &[(String, String)],
     hwid_headers: Option<(i32, i64)>,
     etag: &str,
 ) {
-    for (k, v) in extra {
+    for (k, v) in extra.iter().chain(ext_headers.iter()) {
         if let (Ok(name), Ok(val)) = (
             HeaderName::from_bytes(k.as_bytes()),
             HeaderValue::from_str(v),
@@ -696,6 +711,16 @@ pub(crate) async fn load_client_entries(
     uuid: &str,
     protocols_val: &Value,
 ) -> AppResult<Vec<SubEntry>> {
+    load_client_entries_with_host_tags(state, client_id, uuid, protocols_val, &[]).await
+}
+
+pub(crate) async fn load_client_entries_with_host_tags(
+    state: &AppState,
+    client_id: &str,
+    uuid: &str,
+    protocols_val: &Value,
+    host_tags_filter: &[String],
+) -> AppResult<Vec<SubEntry>> {
     let allowed_protocols: Vec<String> = protocols_val
         .as_array()
         .map(|arr| {
@@ -707,19 +732,29 @@ pub(crate) async fn load_client_entries(
         .unwrap_or_else(|| vec!["VLESS".into(), "HYSTERIA2".into()]);
 
     let inbound_rows = sqlx::query(
-        r#"SELECT i.id, i.protocol, i.tag, i.port, i.settings, i.stream, n.host
-           FROM "ClientInbound" ci
-           JOIN "Client" c ON c.id = ci."clientId"
-           JOIN "Inbound" i ON i.id = ci."inboundId"
+        r#"SELECT DISTINCT i.id, i.protocol, i.tag, i.port, i.settings, i.stream, n.host, i."createdAt"
+           FROM "Client" c
+           JOIN "Inbound" i ON i.enable = true
            JOIN "Node" n ON n.id = i."nodeId"
-           WHERE ci."clientId" = $1 AND ci.enable = true AND i.enable = true
+           WHERE c.id = $1
+             AND (
+               EXISTS (
+                 SELECT 1 FROM "ClientInbound" ci
+                 WHERE ci."clientId" = c.id AND ci."inboundId" = i.id AND ci.enable = true
+               )
+               OR EXISTS (
+                 SELECT 1 FROM "ClientInternalSquad" cis
+                 JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+                 WHERE cis."clientId" = c.id AND isi."inboundId" = i.id
+               )
+             )
              AND n.active = true
              AND (n.status = 'ONLINE' OR (n.status <> 'MAINTENANCE' AND n."lastOnlineAt" >= $2))
              AND (
                c."allNodes" = true
                OR EXISTS (
                  SELECT 1 FROM "ClientNode" cn
-                 WHERE cn."clientId" = ci."clientId" AND cn."nodeId" = i."nodeId"
+                 WHERE cn."clientId" = c.id AND cn."nodeId" = i."nodeId"
                )
              )
            ORDER BY i."createdAt" ASC, i.id ASC"#,
@@ -853,6 +888,20 @@ pub(crate) async fn load_client_entries(
             let mut overrides = hosts_map.get(&iid).cloned().unwrap_or_default();
             if let Some(global) = hosts_map.get("") {
                 overrides.extend(global.iter().cloned());
+            }
+            if !host_tags_filter.is_empty() && !overrides.is_empty() {
+                let filtered: Vec<HostOverrideConfig> = overrides
+                    .iter()
+                    .filter(|h| {
+                        h.tags
+                            .iter()
+                            .any(|t| host_tags_filter.iter().any(|ft| ft.eq_ignore_ascii_case(t)))
+                    })
+                    .cloned()
+                    .collect();
+                if !filtered.is_empty() {
+                    overrides = filtered;
+                }
             }
             if let Ok(expanded) = expand_with_hosts(&[entry], &overrides) {
                 entries.extend(expanded);
@@ -1016,7 +1065,7 @@ pub(crate) async fn get_subscription(
     let row = match sqlx::query(
         r#"SELECT c.id, c.uuid, c.username, c."trafficLimit", c."usedTraffic", c."uploadTraffic",
                   c."downloadTraffic", c."expireAt", c.banned, c."restrictionReason",
-                  c.protocols, c."deviceLimit", c."onHold", c."planId",
+                  c.protocols, c."deviceLimit", c."onHold", c."planId", c."externalSquadId",
                   p."hwidLimit" AS plan_hwid_limit
            FROM "Client" c
            LEFT JOIN "Plan" p ON p.id = c."planId"
@@ -1048,6 +1097,7 @@ pub(crate) async fn get_subscription(
         .flatten()
         .or_else(|| row.try_get::<Option<i32>, _>("plan_hwid_limit").ok().flatten());
     let on_hold: bool = row.try_get::<Option<bool>, _>("onHold").ok().flatten().unwrap_or(false);
+    let external_squad_id: Option<String> = row.try_get("externalSquadId").ok().flatten();
 
     if on_hold {
         if enforcement::activate_on_hold_if_needed(&state, &client_id)
@@ -1176,8 +1226,71 @@ pub(crate) async fn get_subscription(
         info.routing_url = Some(delivery.routing_url.clone());
     }
 
+    let mut ext_template_id: Option<String> = None;
+    let mut ext_custom_headers: Vec<(String, String)> = Vec::new();
+    let mut ext_host_tags: Vec<String> = Vec::new();
+    let mut ext_support_url: Option<String> = None;
+    let mut ext_profile_title: Option<String> = None;
+
+    if let Some(ref esq_id) = external_squad_id {
+        if let Ok(Some(erow)) = sqlx::query(
+            r#"SELECT "profileTitle", "updateInterval", "supportUrl", announce, "routingUrl",
+                      "templateId", "customHeaders", COALESCE("hostTags", ARRAY[]::TEXT[]) AS host_tags
+               FROM "ExternalSquad" WHERE id = $1"#,
+        )
+        .bind(esq_id)
+        .fetch_optional(&state.db)
+        .await
+        {
+            if let Ok(Some(pt)) = erow.try_get::<Option<String>, _>("profileTitle") {
+                if !pt.trim().is_empty() {
+                    info.profile_title = Some(pt.clone());
+                    ext_profile_title = Some(pt);
+                }
+            }
+            if let Ok(Some(ui)) = erow.try_get::<Option<i32>, _>("updateInterval") {
+                if let Ok(u) = u32::try_from(ui.max(1)) {
+                    info.update_interval = Some(u);
+                }
+            }
+            if let Ok(Some(su)) = erow.try_get::<Option<String>, _>("supportUrl") {
+                if !su.trim().is_empty() {
+                    info.support_url = Some(su.clone());
+                    ext_support_url = Some(su);
+                }
+            }
+            if let Ok(Some(ann)) = erow.try_get::<Option<String>, _>("announce") {
+                if !ann.trim().is_empty() {
+                    info.announce = Some(ann);
+                }
+            }
+            if let Ok(Some(ru)) = erow.try_get::<Option<String>, _>("routingUrl") {
+                if !ru.trim().is_empty() {
+                    info.routing_url = Some(ru);
+                }
+            }
+            ext_template_id = erow
+                .try_get::<Option<String>, _>("templateId")
+                .ok()
+                .flatten()
+                .filter(|s| !s.trim().is_empty());
+            if let Ok(hdr_json) = erow.try_get::<Value, _>("customHeaders") {
+                ext_custom_headers = crate::api::squads::sanitize_custom_headers(&hdr_json);
+            }
+            ext_host_tags = erow.try_get::<Vec<String>, _>("host_tags").unwrap_or_default();
+        }
+    }
+
     if raw_flag.is_none() && is_browser_request(&headers, ua_str, profile) {
-        let entries = match load_client_entries(&state, &client_id, &uuid, &protocols_val).await {
+        let entries = match load_client_entries_with_host_tags(
+            &state,
+            &client_id,
+            &uuid,
+            &protocols_val,
+            &ext_host_tags,
+        )
+        .await
+        {
             Ok(e) => e,
             Err(_) => return plain_err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable"),
         };
@@ -1213,9 +1326,11 @@ pub(crate) async fn get_subscription(
         );
         let branding = crate::api::branding::load_branding(&state).await;
         let page_opts = crate::api::sub_page::SubPageBranding {
-            panel_name: branding.panel_name,
+            panel_name: ext_profile_title.clone().unwrap_or(branding.panel_name),
             logo_url: branding.logo_url,
-            support_url: (!delivery.support_url.is_empty()).then(|| delivery.support_url.clone()),
+            support_url: ext_support_url
+                .clone()
+                .or_else(|| (!delivery.support_url.is_empty()).then(|| delivery.support_url.clone())),
         };
         let html = crate::api::sub_page::render_landing_html_with_options(
             &username,
@@ -1245,13 +1360,19 @@ pub(crate) async fn get_subscription(
         .and_then(|v| v.to_str().ok())
         .map(str::to_string);
     let effective_fmt = decision.override_format.unwrap_or(format);
+    let effective_tpl_id = decision
+        .template_id
+        .as_deref()
+        .filter(|s| !s.trim().is_empty())
+        .or(ext_template_id.as_deref());
     let cache_key = build_sub_cache_key(
         &sub_token,
         format,
         profile,
         &decision.matched_rule_ids,
         decision.override_format,
-        decision.template_id.as_deref(),
+        effective_tpl_id,
+        external_squad_id.as_deref(),
     );
     if let Some(cached) = state.cache.get_sub(&cache_key) {
         let body = if effective_fmt == SubFormat::Json {
@@ -1302,7 +1423,14 @@ pub(crate) async fn get_subscription(
                 304,
                 hwid_str,
             );
-            return apply_sub_headers(res, &info, effective_fmt, profile, hwid_headers);
+            return apply_sub_headers(
+                res,
+                &info,
+                effective_fmt,
+                profile,
+                hwid_headers,
+                &ext_custom_headers,
+            );
         }
 
         // Preserve cached content_type + headers AND apply fresh Userinfo/HWID headers
@@ -1332,10 +1460,25 @@ pub(crate) async fn get_subscription(
             200,
             hwid_str,
         );
-        return apply_sub_headers(res, &info, effective_fmt, profile, hwid_headers);
+        return apply_sub_headers(
+            res,
+            &info,
+            effective_fmt,
+            profile,
+            hwid_headers,
+            &ext_custom_headers,
+        );
     }
 
-    let entries = match load_client_entries(&state, &client_id, &uuid, &protocols_val).await {
+    let entries = match load_client_entries_with_host_tags(
+        &state,
+        &client_id,
+        &uuid,
+        &protocols_val,
+        &ext_host_tags,
+    )
+    .await
+    {
         Ok(e) => e,
         Err(_) => return plain_err(StatusCode::SERVICE_UNAVAILABLE, "Database unavailable"),
     };
@@ -1353,10 +1496,10 @@ pub(crate) async fn get_subscription(
             hwid_str,
         );
         let res = (StatusCode::SERVICE_UNAVAILABLE, "No online nodes available").into_response();
-        return apply_sub_headers(res, &info, format, profile, hwid_headers);
+        return apply_sub_headers(res, &info, format, profile, hwid_headers, &ext_custom_headers);
     }
 
-    let tpl_opt: Option<SubscriptionTemplate> = if let Some(ref tid) = decision.template_id.as_deref().filter(|s| !s.trim().is_empty()) {
+    let tpl_opt: Option<SubscriptionTemplate> = if let Some(tid) = effective_tpl_id {
         load_subscription_template_by_id(&state, tid).await
     } else {
         load_default_subscription_template(&state, effective_fmt).await
@@ -1417,7 +1560,13 @@ pub(crate) async fn get_subscription(
             hwid_str,
         );
         let mut res = (StatusCode::NOT_MODIFIED, "").into_response();
-        attach_rendered_headers(&mut res, &rendered.headers, hwid_headers, &etag);
+        attach_rendered_headers(
+            &mut res,
+            &rendered.headers,
+            &ext_custom_headers,
+            hwid_headers,
+            &etag,
+        );
         return res;
     }
 
@@ -1437,7 +1586,13 @@ pub(crate) async fn get_subscription(
     if let Ok(ct) = HeaderValue::from_str(rendered.content_type) {
         res.headers_mut().insert(header::CONTENT_TYPE, ct);
     }
-    attach_rendered_headers(&mut res, &rendered.headers, hwid_headers, &etag);
+    attach_rendered_headers(
+        &mut res,
+        &rendered.headers,
+        &ext_custom_headers,
+        hwid_headers,
+        &etag,
+    );
     res
 }
 
@@ -1684,12 +1839,14 @@ mod tests {
             &[],
             None,
             None,
+            None,
         );
         let k_rules_ab = build_sub_cache_key(
             "tok1",
             SubFormat::Base64,
             ClientProfile::Generic,
             &["r2".to_string(), "r1".to_string()],
+            None,
             None,
             None,
         );
@@ -1700,6 +1857,7 @@ mod tests {
             &["r1".to_string(), "r2".to_string()],
             None,
             None,
+            None,
         );
         let k_override = build_sub_cache_key(
             "tok1",
@@ -1708,6 +1866,16 @@ mod tests {
             &["r1".to_string(), "r2".to_string()],
             Some(SubFormat::Singbox),
             Some("tpl-1"),
+            None,
+        );
+        let k_esquad = build_sub_cache_key(
+            "tok1",
+            SubFormat::Base64,
+            ClientProfile::Generic,
+            &["r1".to_string(), "r2".to_string()],
+            Some(SubFormat::Singbox),
+            Some("tpl-1"),
+            Some("esq-1"),
         );
 
         assert!(k_none.starts_with("sub:tok1:"));
@@ -1715,6 +1883,7 @@ mod tests {
         assert_ne!(k_none, k_rules_ab);
         assert_eq!(k_rules_ab, k_rules_ba);
         assert_ne!(k_rules_ab, k_override);
+        assert_ne!(k_override, k_esquad);
     }
 
     #[test]

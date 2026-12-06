@@ -26,6 +26,7 @@ pub mod routing;
 pub mod rules_cache;
 pub mod sessions_explorer;
 pub mod settings;
+pub mod squads;
 pub mod srh;
 pub mod static_files;
 pub mod sub;
@@ -99,6 +100,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/public-config", public_config::router())
         .nest("/branding", branding::router())
         .nest("/sessions", sessions_explorer::router())
+        .nest("/squads", squads::router())
         .nest("/logs", logs::router())
         .nest("/inspector", srh::router())
         .nest("/infra-billing", infra_billing::router())

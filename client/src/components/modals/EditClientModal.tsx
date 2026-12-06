@@ -18,7 +18,7 @@ import { Checkbox } from '@/components/ui/checkbox';
 import { Badge } from '@/components/ui/badge';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { NodePicker } from '@/components/clients/NodePicker';
-import { clientsApi, getApiErrorMessage, inboundsApi, nodesApi } from '@/lib/api';
+import { clientsApi, getApiErrorMessage, inboundsApi, nodesApi, squadsApi } from '@/lib/api';
 import { PROTOCOLS, formatDateTime } from '@/lib/core-utils';
 import { useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
@@ -66,6 +66,9 @@ export function EditClientModal({
   const [banned, setBanned] = useState(false);
   const [planId, setPlanId] = useState('none');
   const [deviceLimit, setDeviceLimit] = useState('');
+  const [ipLimit, setIpLimit] = useState('');
+  const [externalSquadId, setExternalSquadId] = useState('none');
+  const [internalSquadIds, setInternalSquadIds] = useState<string[]>([]);
   const [resetStrategy, setResetStrategy] = useState<TrafficResetStrategy>('NO_RESET');
   const [trafficResetDay, setTrafficResetDay] = useState('1');
   const [restrictionMode, setRestrictionMode] = useState<'SOFT' | 'HARD'>('HARD');
@@ -100,6 +103,13 @@ export function EditClientModal({
         ? String(client.deviceLimit)
         : '',
     );
+    setIpLimit(
+      client.ipLimit !== undefined && client.ipLimit !== null
+        ? String(client.ipLimit)
+        : '',
+    );
+    setExternalSquadId(client.externalSquadId || 'none');
+    setInternalSquadIds(client.internalSquadIds ?? []);
     setResetStrategy(client.resetStrategy ?? (client.onHold ? 'ON_HOLD' : 'NO_RESET'));
     setTrafficResetDay(String(client.trafficResetDay ?? 1));
     setRestrictionMode(client.restrictionMode === 'SOFT' ? 'SOFT' : 'HARD');
@@ -114,6 +124,18 @@ export function EditClientModal({
   const { data: allNodesList = [] } = useQuery({
     queryKey: ['nodes'],
     queryFn: () => nodesApi.list(),
+    enabled: open,
+  });
+
+  const { data: internalSquads = [] } = useQuery({
+    queryKey: ['internal-squads'],
+    queryFn: () => squadsApi.listInternal(),
+    enabled: open,
+  });
+
+  const { data: externalSquads = [] } = useQuery({
+    queryKey: ['external-squads'],
+    queryFn: () => squadsApi.listExternal(),
     enabled: open,
   });
 
@@ -236,6 +258,9 @@ export function EditClientModal({
         banned,
         planId: planId !== 'none' ? planId : null,
         deviceLimit: deviceLimit.trim() !== '' ? Number(deviceLimit) : null,
+        ipLimit: ipLimit.trim() !== '' && Number(ipLimit) > 0 ? Number(ipLimit) : null,
+        externalSquadId: externalSquadId !== 'none' ? externalSquadId : null,
+        internalSquadIds,
         resetStrategy,
         onHold: resetStrategy === 'ON_HOLD',
         trafficResetDay:
@@ -318,6 +343,36 @@ export function EditClientModal({
           </TabsList>
 
           <TabsContent value="profile" className="space-y-4">
+            {internalSquads.length > 0 && (
+              <div className="space-y-2">
+                <Label>{isRu ? 'Внутренние сквады (группы инбаундов)' : 'Internal Squads (Inbound Groups)'}</Label>
+                <div className="flex flex-wrap gap-2">
+                  {internalSquads.map((sq) => {
+                    const checked = internalSquadIds.includes(sq.id);
+                    return (
+                      <label
+                        key={sq.id}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() =>
+                            setInternalSquadIds((prev) =>
+                              prev.includes(sq.id) ? prev.filter((id) => id !== sq.id) : [...prev, sq.id],
+                            )
+                          }
+                        />
+                        <span>{sq.name}</span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          ({sq.inboundIds.length})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
+
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label>Email</Label>
@@ -357,6 +412,34 @@ export function EditClientModal({
                   onChange={(e) => setDeviceLimit(e.target.value)}
                 />
               </div>
+              <div className="space-y-1.5">
+                <Label>{isRu ? 'Лимит одновременных IP (0 = ∞)' : 'Concurrent IP Limit (0 = unlimited)'}</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  placeholder={isRu ? 'Без лимита' : 'Unlimited'}
+                  value={ipLimit}
+                  onChange={(e) => setIpLimit(e.target.value)}
+                />
+              </div>
+              {externalSquads.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'External Squad (подписка)' : 'External Squad (Subscription Profile)'}</Label>
+                  <Select value={externalSquadId} onValueChange={setExternalSquadId}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{isRu ? 'По умолчанию (без сквада)' : 'Default (None)'}</SelectItem>
+                      {externalSquads.map((sq) => (
+                        <SelectItem key={sq.id} value={sq.id}>
+                          {sq.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               <div className="space-y-1.5">
                 <Label>{isRu ? 'Лимит трафика (ГБ, 0 = безлимит)' : 'Traffic Limit (GB, 0 = unlimited)'}</Label>
                 <Input
@@ -449,6 +532,36 @@ export function EditClientModal({
                 ))}
               </div>
             </div>
+
+            {internalSquads.length > 0 && (
+              <div className="space-y-2">
+                <Label>{isRu ? 'Внутренние сквады (группы инбаундов)' : 'Internal Squads (Inbound Groups)'}</Label>
+                <div className="flex flex-wrap gap-2">
+                  {internalSquads.map((sq) => {
+                    const checked = internalSquadIds.includes(sq.id);
+                    return (
+                      <label
+                        key={sq.id}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() =>
+                            setInternalSquadIds((prev) =>
+                              prev.includes(sq.id) ? prev.filter((id) => id !== sq.id) : [...prev, sq.id],
+                            )
+                          }
+                        />
+                        <span>{sq.name}</span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          ({sq.inboundIds.length})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="grid gap-2 sm:grid-cols-2">
               <div className="space-y-1.5">

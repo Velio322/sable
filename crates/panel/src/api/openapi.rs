@@ -241,6 +241,46 @@ pub fn build_openapi() -> OpenApi {
         ],
     );
     add(
+        "/api/v1/squads/internal",
+        vec![
+            ("get", op("Clients", "List internal inbound squads", true, vec![], false, false)),
+            ("post", op("Clients", "Create internal squad", true, vec![], true, true)),
+        ],
+    );
+    add(
+        "/api/v1/squads/internal/{id}",
+        vec![
+            ("put", op("Clients", "Update internal squad", true, vec![path_param("id", "Squad ID")], true, false)),
+            ("delete", op("Clients", "Delete internal squad", true, vec![path_param("id", "Squad ID")], false, false)),
+        ],
+    );
+    add(
+        "/api/v1/squads/internal/{id}/clients",
+        vec![("post", op("Clients", "Assign or remove clients in an internal squad", true, vec![path_param("id", "Squad ID")], true, false))],
+    );
+    add(
+        "/api/v1/squads/external",
+        vec![
+            ("get", op("Subscriptions", "List external subscription squads", true, vec![], false, false)),
+            ("post", op("Subscriptions", "Create external squad", true, vec![], true, true)),
+        ],
+    );
+    add(
+        "/api/v1/squads/external/{id}",
+        vec![
+            ("put", op("Subscriptions", "Update external squad", true, vec![path_param("id", "Squad ID")], true, false)),
+            ("delete", op("Subscriptions", "Delete external squad", true, vec![path_param("id", "Squad ID")], false, false)),
+        ],
+    );
+    add(
+        "/api/v1/sessions",
+        vec![("get", op("Monitoring", "List active Xray & Sing-box sessions across nodes", true, vec![query_param("nodeId", "Optional node ID")], false, false))],
+    );
+    add(
+        "/api/v1/sessions/drop",
+        vec![("post", op("Monitoring", "Terminate active Xray or Sing-box client session", true, vec![], true, false))],
+    );
+    add(
         "/api/v1/resellers",
         vec![
             ("get", op("Resellers", "List resellers", true, vec![], false, false)),

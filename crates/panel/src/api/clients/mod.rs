@@ -105,6 +105,9 @@ struct CreateClientReq {
     reset_strategy: Option<String>,
     plan_id: Option<String>,
     device_limit: Option<i32>,
+    ip_limit: Option<i32>,
+    external_squad_id: Option<String>,
+    internal_squad_ids: Option<Vec<String>>,
     on_hold: Option<bool>,
     on_hold_duration_days: Option<i32>,
 }
@@ -126,6 +129,9 @@ struct UpdateClientReq {
     node_ids: Option<Vec<String>>,
     plan_id: Option<Option<String>>,
     device_limit: Option<Option<i32>>,
+    ip_limit: Option<Option<i32>>,
+    external_squad_id: Option<Option<String>>,
+    internal_squad_ids: Option<Vec<String>>,
     on_hold: Option<bool>,
     on_hold_duration_days: Option<Option<i32>>,
 }
@@ -209,6 +215,12 @@ pub(super) async fn collect_client_affected_nodes_tx(
                JOIN "Inbound" i ON i.id = ci."inboundId"
                WHERE ci."clientId" = $1
                UNION
+               SELECT i."nodeId" AS nid
+               FROM "ClientInternalSquad" cis
+               JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+               JOIN "Inbound" i ON i.id = isi."inboundId"
+               WHERE cis."clientId" = $1
+               UNION
                SELECT cn."nodeId" AS nid
                FROM "ClientNode" cn
                WHERE cn."clientId" = $1
@@ -218,6 +230,55 @@ pub(super) async fn collect_client_affected_nodes_tx(
     .fetch_all(&mut **tx)
     .await?;
     Ok(rows)
+}
+
+async fn validate_internal_squad_ids_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    raw: &[String],
+) -> AppResult<Vec<String>> {
+    let mut out = Vec::new();
+    let mut seen = HashSet::new();
+    for s in raw {
+        let t = s.trim();
+        if t.is_empty() {
+            continue;
+        }
+        valid_id(t)?;
+        if seen.insert(t.to_string()) {
+            out.push(t.to_string());
+        }
+    }
+    if !out.is_empty() {
+        let count: i64 = sqlx::query_scalar(
+            r#"SELECT COUNT(*) FROM "InternalSquad" WHERE id = ANY($1::text[])"#,
+        )
+        .bind(&out)
+        .fetch_one(&mut **tx)
+        .await?;
+        if count != i64::try_from(out.len()).unwrap_or(i64::MAX) {
+            return Err(AppError::bad_request("One or more internalSquadIds do not exist"));
+        }
+    }
+    Ok(out)
+}
+
+async fn validate_external_squad_id_tx(
+    tx: &mut Transaction<'_, Postgres>,
+    raw: Option<&str>,
+) -> AppResult<Option<String>> {
+    let Some(t) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    valid_id(t)?;
+    let count: i64 =
+        sqlx::query_scalar(r#"SELECT COUNT(*) FROM "ExternalSquad" WHERE id = $1"#)
+            .bind(t)
+            .fetch_one(&mut **tx)
+            .await?;
+    if count == 0 {
+        return Err(AppError::bad_request("External squad not found"));
+    }
+    Ok(Some(t.to_string()))
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -370,6 +431,22 @@ async fn attach_client_nodes(pool: &sqlx::PgPool, items: &mut [Value]) -> AppRes
         }));
     }
 
+    let squad_rows = sqlx::query(
+        r#"SELECT cis."clientId" AS client_id, cis."squadId" AS squad_id
+           FROM "ClientInternalSquad" cis
+           WHERE cis."clientId" = ANY($1::text[])"#,
+    )
+    .bind(&client_ids)
+    .fetch_all(pool)
+    .await?;
+
+    let mut map_squads: HashMap<String, Vec<String>> = HashMap::new();
+    for sr in squad_rows {
+        let cid: String = sr.try_get("client_id")?;
+        let sid: String = sr.try_get("squad_id")?;
+        map_squads.entry(cid).or_default().push(sid);
+    }
+
     for item in items.iter_mut() {
         if let Some(m) = item.as_object_mut() {
             let cid = m
@@ -379,8 +456,10 @@ async fn attach_client_nodes(pool: &sqlx::PgPool, items: &mut [Value]) -> AppRes
                 .to_string();
             let ids = map_ids.remove(&cid).unwrap_or_default();
             let nodes = map_nodes.remove(&cid).unwrap_or_default();
+            let sq_ids = map_squads.remove(&cid).unwrap_or_default();
             m.insert("nodeIds".into(), json!(ids));
             m.insert("nodes".into(), json!(nodes));
+            m.insert("internalSquadIds".into(), json!(sq_ids));
         }
     }
     Ok(())
@@ -553,6 +632,8 @@ fn client_row_to_json(r: &sqlx::postgres::PgRow) -> AppResult<Value> {
         "allNodes": r.try_get::<bool, _>("allNodes").unwrap_or(true),
         "planId": r.try_get::<Option<String>, _>("planId").ok().flatten(),
         "deviceLimit": r.try_get::<Option<i32>, _>("deviceLimit").ok().flatten(),
+        "ipLimit": r.try_get::<Option<i32>, _>("ipLimit").ok().flatten(),
+        "externalSquadId": r.try_get::<Option<String>, _>("externalSquadId").ok().flatten(),
         "onHold": r.try_get::<Option<bool>, _>("onHold").ok().flatten().unwrap_or(false),
         "onHoldDurationDays": r.try_get::<Option<i32>, _>("onHoldDurationDays").ok().flatten(),
         "activatedAt": activated_at.map(|d| crate::db::ts::format_iso(&d)),
@@ -597,6 +678,7 @@ async fn list(
                   c."trafficResetDay", c."nextTrafficResetAt", c."lastTrafficResetAt",
                   c."resetStrategy", c."accessRevision", c.note, c."telegramId",
                   c."subId", c."subToken", c.protocols, c."allNodes", c."planId", c."deviceLimit",
+                  c."ipLimit", c."externalSquadId",
                   c."onHold", c."onHoldDurationDays", c."activatedAt",
                   c."lastActiveAt", c."lastLoginIp", c."createdAt", c."updatedAt", c."resellerId",
                   r.name AS reseller_name
@@ -794,6 +876,7 @@ async fn get_one(
                   c."trafficResetDay", c."nextTrafficResetAt", c."lastTrafficResetAt",
                   c."resetStrategy", c."accessRevision", c.note, c."telegramId",
                   c."subId", c."subToken", c.protocols, c."allNodes", c."planId", c."deviceLimit",
+                  c."ipLimit", c."externalSquadId",
                   c."onHold", c."onHoldDurationDays", c."activatedAt",
                   c."lastActiveAt", c."lastLoginIp", c."createdAt", c."updatedAt", c."resellerId"
            FROM "Client" c WHERE c.id = $1"#,
@@ -885,18 +968,24 @@ async fn create(
 
     let (all_nodes, raw_node_ids) = resolve_node_scope(body.all_nodes, body.node_ids.as_deref());
     let node_ids = normalize_and_validate_node_ids(&mut tx, &raw_node_ids).await?;
+    let ip_limit = body.ip_limit.filter(|v| *v > 0);
+    let external_squad_id =
+        validate_external_squad_id_tx(&mut tx, body.external_squad_id.as_deref()).await?;
+    let internal_squad_ids =
+        validate_internal_squad_ids_tx(&mut tx, body.internal_squad_ids.as_deref().unwrap_or(&[]))
+            .await?;
 
     let r = sqlx::query(
         r#"INSERT INTO "Client" (id, uuid, username, email, password, "trafficLimit", "expireAt",
                                  "restrictionMode", "trafficResetDay", "nextTrafficResetAt", "resetStrategy",
                                  note, "subId", "subToken", protocols, "allNodes", "resellerId", "planId", "deviceLimit",
-                                 "onHold", "onHoldDurationDays", "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $22)
+                                 "ipLimit", "externalSquadId", "onHold", "onHoldDurationDays", "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $24)
            RETURNING id, uuid, username, email, "trafficLimit", "usedTraffic", "uploadTraffic", "downloadTraffic",
                      "expireAt", banned, "restrictionMode", "restrictionReason", "restrictedAt",
                      "trafficResetDay", "nextTrafficResetAt", "lastTrafficResetAt", "resetStrategy",
                      "accessRevision", note, "telegramId", "subId", "subToken", protocols, "allNodes", "planId",
-                     "deviceLimit", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
+                     "deviceLimit", "ipLimit", "externalSquadId", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
                      "lastLoginIp", "createdAt", "updatedAt", "resellerId""#,
     )
     .bind(&id)
@@ -918,11 +1007,25 @@ async fn create(
     .bind(&body.reseller_id)
     .bind(&body.plan_id)
     .bind(body.device_limit)
+    .bind(ip_limit)
+    .bind(&external_squad_id)
     .bind(body.on_hold.unwrap_or(false))
     .bind(body.on_hold_duration_days)
     .bind(now)
     .fetch_one(&mut *tx)
     .await?;
+
+    for sq_id in &internal_squad_ids {
+        sqlx::query(
+            r#"INSERT INTO "ClientInternalSquad" ("clientId", "squadId", "createdAt")
+               VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+        )
+        .bind(&id)
+        .bind(sq_id)
+        .bind(now)
+        .execute(&mut *tx)
+        .await?;
+    }
 
     sqlx::query(
         r#"INSERT INTO "ClientSetting" (id, "clientId", "subFormat", "autoUpdate", "createdAt", "updatedAt")
@@ -1038,7 +1141,8 @@ async fn update(
     let ex = sqlx::query(
         r#"SELECT uuid, email, "trafficLimit", "expireAt", banned, "restrictionMode",
                   "trafficResetDay", "nextTrafficResetAt", "resetStrategy", note, protocols,
-                  "allNodes", "planId", "deviceLimit", "onHold", "onHoldDurationDays",
+                  "allNodes", "planId", "deviceLimit", "ipLimit", "externalSquadId",
+                  "onHold", "onHoldDurationDays",
                   "subToken", "accessRevision"
            FROM "Client" WHERE id = $1 FOR UPDATE"#,
     )
@@ -1125,19 +1229,47 @@ async fn update(
         _ => None,
     };
 
+    let ip_limit: Option<i32> = match body.ip_limit {
+        Some(v) => v.filter(|n| *n > 0),
+        None => ex.try_get("ipLimit").ok().flatten(),
+    };
+    let external_squad_id: Option<String> = match body.external_squad_id {
+        Some(v) => validate_external_squad_id_tx(&mut tx, v.as_deref()).await?,
+        None => ex.try_get("externalSquadId").ok().flatten(),
+    };
+    if let Some(ref raw_squads) = body.internal_squad_ids {
+        let valid_squads = validate_internal_squad_ids_tx(&mut tx, raw_squads).await?;
+        sqlx::query(r#"DELETE FROM "ClientInternalSquad" WHERE "clientId" = $1"#)
+            .bind(&id)
+            .execute(&mut *tx)
+            .await?;
+        for sq_id in &valid_squads {
+            sqlx::query(
+                r#"INSERT INTO "ClientInternalSquad" ("clientId", "squadId", "createdAt")
+                   VALUES ($1, $2, $3) ON CONFLICT DO NOTHING"#,
+            )
+            .bind(&id)
+            .bind(sq_id)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
+    }
+
     let r = if let Some(ref hash) = new_pw_hash {
         sqlx::query(
             r#"UPDATE "Client"
                SET email = $2, password = $3, "trafficLimit" = $4, "expireAt" = $5, banned = $6,
                    "restrictionMode" = $7, "trafficResetDay" = $8, "nextTrafficResetAt" = $9,
                    "resetStrategy" = $10, note = $11, protocols = $12, "planId" = $13,
-                   "deviceLimit" = $14, "onHold" = $15, "onHoldDurationDays" = $16, "updatedAt" = $17
+                   "deviceLimit" = $14, "onHold" = $15, "onHoldDurationDays" = $16,
+                   "ipLimit" = $17, "externalSquadId" = $18, "updatedAt" = $19
                WHERE id = $1
                RETURNING id, uuid, username, email, "trafficLimit", "usedTraffic", "uploadTraffic", "downloadTraffic",
                          "expireAt", banned, "restrictionMode", "restrictionReason", "restrictedAt",
                          "trafficResetDay", "nextTrafficResetAt", "lastTrafficResetAt", "resetStrategy",
                          "accessRevision", note, "telegramId", "subId", "subToken", protocols, "allNodes", "planId",
-                         "deviceLimit", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
+                         "deviceLimit", "ipLimit", "externalSquadId", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
                          "lastLoginIp", "createdAt", "updatedAt", "resellerId""#,
         )
         .bind(&id)
@@ -1156,6 +1288,8 @@ async fn update(
         .bind(body.device_limit.unwrap_or_else(|| ex.try_get("deviceLimit").ok().flatten()))
         .bind(body.on_hold.unwrap_or_else(|| ex.try_get("onHold").unwrap_or(false)))
         .bind(body.on_hold_duration_days.unwrap_or_else(|| ex.try_get("onHoldDurationDays").ok().flatten()))
+        .bind(ip_limit)
+        .bind(&external_squad_id)
         .bind(now)
         .fetch_one(&mut *tx)
         .await?
@@ -1165,13 +1299,14 @@ async fn update(
                SET email = $2, "trafficLimit" = $3, "expireAt" = $4, banned = $5,
                    "restrictionMode" = $6, "trafficResetDay" = $7, "nextTrafficResetAt" = $8,
                    "resetStrategy" = $9, note = $10, protocols = $11, "planId" = $12,
-                   "deviceLimit" = $13, "onHold" = $14, "onHoldDurationDays" = $15, "updatedAt" = $16
+                   "deviceLimit" = $13, "onHold" = $14, "onHoldDurationDays" = $15,
+                   "ipLimit" = $16, "externalSquadId" = $17, "updatedAt" = $18
                WHERE id = $1
                RETURNING id, uuid, username, email, "trafficLimit", "usedTraffic", "uploadTraffic", "downloadTraffic",
                          "expireAt", banned, "restrictionMode", "restrictionReason", "restrictedAt",
                          "trafficResetDay", "nextTrafficResetAt", "lastTrafficResetAt", "resetStrategy",
                          "accessRevision", note, "telegramId", "subId", "subToken", protocols, "allNodes", "planId",
-                         "deviceLimit", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
+                         "deviceLimit", "ipLimit", "externalSquadId", "onHold", "onHoldDurationDays", "activatedAt", "lastActiveAt",
                          "lastLoginIp", "createdAt", "updatedAt", "resellerId""#,
         )
         .bind(&id)
@@ -1189,6 +1324,8 @@ async fn update(
         .bind(body.device_limit.unwrap_or_else(|| ex.try_get("deviceLimit").ok().flatten()))
         .bind(body.on_hold.unwrap_or_else(|| ex.try_get("onHold").unwrap_or(false)))
         .bind(body.on_hold_duration_days.unwrap_or_else(|| ex.try_get("onHoldDurationDays").ok().flatten()))
+        .bind(ip_limit)
+        .bind(&external_squad_id)
         .bind(now)
         .fetch_one(&mut *tx)
         .await?

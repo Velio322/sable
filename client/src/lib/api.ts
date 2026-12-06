@@ -16,12 +16,14 @@ import type {
   CoreVersionEntry,
   DashboardOverview,
   DeviceItem,
+  ExternalSquad,
   HostOverride,
   HostTelemetry,
   Inbound,
   InboundProbeResult,
   InfraNodeBilling,
   InfraProvider,
+  InternalSquad,
   LoginResult,
   NodeItem,
   NodeLogEntry,
@@ -1292,5 +1294,79 @@ export const coresApi = {
       refresh ? { params: { refresh: 'true' } } : undefined,
     );
     return Array.isArray(data) ? data : data.cores ?? [];
+  },
+};
+
+export const squadsApi = {
+  listInternal: async (): Promise<InternalSquad[]> => {
+    const { data } = await api.get<InternalSquad[]>('/squads/internal');
+    return Array.isArray(data) ? data : [];
+  },
+  createInternal: async (payload: {
+    name: string;
+    description?: string | null;
+    inboundIds?: string[];
+  }): Promise<InternalSquad> => {
+    const { data } = await api.post<InternalSquad>('/squads/internal', payload);
+    return data;
+  },
+  updateInternal: async (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      inboundIds?: string[];
+    },
+  ): Promise<void> => {
+    await api.put(`/squads/internal/${id}`, payload);
+  },
+  deleteInternal: async (id: string): Promise<void> => {
+    await api.delete(`/squads/internal/${id}`);
+  },
+  assignInternalClients: async (
+    id: string,
+    payload: { clientIds: string[]; mode?: 'add' | 'remove' | 'replace' },
+  ): Promise<{ ok: boolean; updated: number }> => {
+    const { data } = await api.post(`/squads/internal/${id}/clients`, payload);
+    return data;
+  },
+  listExternal: async (): Promise<ExternalSquad[]> => {
+    const { data } = await api.get<ExternalSquad[]>('/squads/external');
+    return Array.isArray(data) ? data : [];
+  },
+  createExternal: async (payload: {
+    name: string;
+    description?: string | null;
+    profileTitle?: string | null;
+    updateInterval?: number | null;
+    supportUrl?: string | null;
+    announce?: string | null;
+    routingUrl?: string | null;
+    templateId?: string | null;
+    customHeaders?: Record<string, string>;
+    hostTags?: string[];
+  }): Promise<ExternalSquad> => {
+    const { data } = await api.post<ExternalSquad>('/squads/external', payload);
+    return data;
+  },
+  updateExternal: async (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      profileTitle?: string | null;
+      updateInterval?: number | null;
+      supportUrl?: string | null;
+      announce?: string | null;
+      routingUrl?: string | null;
+      templateId?: string | null;
+      customHeaders?: Record<string, string>;
+      hostTags?: string[];
+    },
+  ): Promise<void> => {
+    await api.put(`/squads/external/${id}`, payload);
+  },
+  deleteExternal: async (id: string): Promise<void> => {
+    await api.delete(`/squads/external/${id}`);
   },
 };

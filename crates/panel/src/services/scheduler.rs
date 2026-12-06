@@ -225,6 +225,17 @@ pub fn start(state: AppState) {
         },
     );
 
+    // 1b. Concurrent IP limit enforcement loop (every 15s)
+    supervise(
+        state.clone(),
+        JobSpec {
+            name: "ip_limit_enforcer",
+            period: Duration::from_secs(15),
+            max_cycle: Duration::from_secs(30),
+            run: Arc::new(|st| Box::pin(crate::services::ip_limit::enforce_ip_limits_cycle(st))),
+        },
+    );
+
     // 2. Node healthcheck loop (every 120s, concurrency 4, per-node hard timeout)
     supervise(
         state.clone(),

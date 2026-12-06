@@ -187,6 +187,9 @@ export interface Client {
   nodes?: ClientNodeSummary[];
   planId?: string | null;
   deviceLimit?: number | null;
+  ipLimit?: number | null;
+  externalSquadId?: string | null;
+  internalSquadIds?: string[];
   lastActiveAt?: string | null;
   lastLoginIp?: string | null;
   resellerId?: string | null;
@@ -722,4 +725,41 @@ export interface InboundProbeResult {
   } | null;
   issues: string[];
   warnings: string[];
+}
+
+export interface InternalSquadInboundSummary {
+  id: string;
+  tag: string;
+  protocol: Protocol;
+  port: number;
+  nodeId: string;
+  nodeName: string;
+}
+
+export interface InternalSquad {
+  id: string;
+  name: string;
+  description?: string | null;
+  inboundIds: string[];
+  inbounds?: InternalSquadInboundSummary[];
+  clientCount: number;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface ExternalSquad {
+  id: string;
+  name: string;
+  description?: string | null;
+  profileTitle?: string | null;
+  updateInterval?: number | null;
+  supportUrl?: string | null;
+  announce?: string | null;
+  routingUrl?: string | null;
+  templateId?: string | null;
+  customHeaders?: Record<string, string>;
+  hostTags?: string[];
+  clientCount: number;
+  createdAt: string;
+  updatedAt?: string;
 }

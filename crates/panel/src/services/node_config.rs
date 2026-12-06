@@ -59,24 +59,33 @@ pub async fn build(state: &AppState, node_id: &str) -> AppResult<Vec<InboundConf
         .filter_map(|r| r.try_get::<String, _>("id").ok())
         .collect();
 
-    // Bulk fetch all ClientInbound + Client rows (guarded by ClientNode / allNodes)
+    // Bulk fetch all ClientInbound + InternalSquadInbound + Client rows (guarded by ClientNode / allNodes)
     let link_rows = sqlx::query(
-        r#"SELECT ci."inboundId" AS inbound_id, ci."clientId" AS client_id,
+        r#"SELECT DISTINCT ON (src.inbound_id, c.id)
+                  src.inbound_id, src.client_id,
                   c.username, c.uuid, c.banned, COALESCE(c."onHold", false) AS on_hold,
                   c."expireAt" AS expire_at,
                   c."trafficLimit" AS traffic_limit, c."usedTraffic" AS used_traffic,
                   c."restrictionReason" AS restriction_reason, c.protocols
-           FROM "ClientInbound" ci
-           JOIN "Client" c ON c.id = ci."clientId"
-           WHERE ci."inboundId" = ANY($1::text[]) AND ci.enable = true
-             AND (
+           FROM (
+             SELECT ci."inboundId" AS inbound_id, ci."clientId" AS client_id, ci."createdAt" AS ord_ts
+             FROM "ClientInbound" ci
+             WHERE ci."inboundId" = ANY($1::text[]) AND ci.enable = true
+             UNION ALL
+             SELECT isi."inboundId" AS inbound_id, cis."clientId" AS client_id, cis."createdAt" AS ord_ts
+             FROM "ClientInternalSquad" cis
+             JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+             WHERE isi."inboundId" = ANY($1::text[])
+           ) src
+           JOIN "Client" c ON c.id = src.client_id
+           WHERE (
                c."allNodes" = true
                OR EXISTS (
                  SELECT 1 FROM "ClientNode" cn
                  WHERE cn."clientId" = c.id AND cn."nodeId" = $2
                )
              )
-           ORDER BY ci."createdAt" ASC, ci.id ASC"#,
+           ORDER BY src.inbound_id ASC, c.id ASC, src.ord_ts ASC"#,
     )
     .bind(&inbound_ids)
     .bind(node_id)

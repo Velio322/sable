@@ -226,7 +226,7 @@ fn port_shares_structurally_equal(
     true
 }
 
-fn normalize_users_for_inbound(inbound: &InboundConfig) -> Result<Vec<CoreUser>, String> {
+pub(crate) fn normalize_users_for_inbound(inbound: &InboundConfig) -> Result<Vec<CoreUser>, String> {
     let mut users = extract_protocol_users(&inbound.users, &inbound.settings, false)?;
     let default_flow = {
         let f = str_or_empty(&inbound.settings, "flow");
@@ -398,6 +398,24 @@ pub struct GetAllOnlineUsersRequest {}
 pub struct GetAllOnlineUsersResponse {
     #[prost(string, repeated, tag = "1")]
     pub users: Vec<String>,
+}
+
+/// `xray.app.stats.command.GetStatsRequest`
+#[derive(Clone, PartialEq, Message)]
+pub struct GetStatsRequest {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(bool, tag = "2")]
+    pub reset: bool,
+}
+
+/// `xray.app.stats.command.GetStatsOnlineIpListResponse`
+#[derive(Clone, PartialEq, Message)]
+pub struct GetStatsOnlineIpListResponse {
+    #[prost(string, tag = "1")]
+    pub name: String,
+    #[prost(map = "string, int64", tag = "2")]
+    pub ips: HashMap<String, i64>,
 }
 
 /// Encodes a [`UserOp`] into a protobuf [`AlterInboundRequest`] for `xray.app.proxyman.command.HandlerService/AlterInbound`.
@@ -663,6 +681,38 @@ impl TonicXrayClient {
             .map_err(|e| format!("GetAllOnlineUsers RPC failed: {e}"))?;
         Ok(resp.into_inner().users)
     }
+
+    /// Queries `StatsService/GetStatsOnlineIpList` (active client IPs + last seen Unix timestamp).
+    pub async fn get_user_online_ips(&self, email: &str) -> Result<HashMap<String, i64>, String> {
+        let endpoint = Endpoint::from_shared(self.endpoint_uri())
+            .map_err(|e| format!("Invalid Xray gRPC URI: {e}"))?
+            .connect_timeout(Duration::from_secs(3))
+            .timeout(Duration::from_secs(5));
+
+        let channel = endpoint
+            .connect()
+            .await
+            .map_err(|e| format!("Xray gRPC connect failed: {e}"))?;
+
+        let mut grpc = Grpc::new(channel);
+        grpc.ready()
+            .await
+            .map_err(|e| format!("Xray gRPC service not ready: {e}"))?;
+
+        let req = tonic::Request::new(GetStatsRequest {
+            name: format!("user>>>{email}>>>online"),
+            reset: false,
+        });
+        let path = tonic::codegen::http::uri::PathAndQuery::from_static(
+            "/xray.app.stats.command.StatsService/GetStatsOnlineIpList",
+        );
+        let codec: ProstCodec<GetStatsRequest, GetStatsOnlineIpListResponse> = ProstCodec::default();
+        let resp = grpc
+            .unary(req, path, codec)
+            .await
+            .map_err(|e| format!("GetStatsOnlineIpList RPC failed: {e}"))?;
+        Ok(resp.into_inner().ips)
+    }
 }
 
 impl XrayHandlerClient for TonicXrayClient {
@@ -676,5 +726,26 @@ impl XrayHandlerClient for TonicXrayClient {
             }
             Ok(())
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn online_ip_list_prost_roundtrip() {
+        let mut ips = HashMap::new();
+        ips.insert("203.0.113.10".to_string(), 1_700_000_123_i64);
+        ips.insert("2001:db8::5".to_string(), 1_700_000_456_i64);
+        let msg = GetStatsOnlineIpListResponse {
+            name: "user>>>alice>>>online".to_string(),
+            ips,
+        };
+        let encoded = msg.encode_to_vec();
+        let decoded = GetStatsOnlineIpListResponse::decode(encoded.as_slice()).unwrap();
+        assert_eq!(decoded.name, "user>>>alice>>>online");
+        assert_eq!(decoded.ips.get("203.0.113.10").copied(), Some(1_700_000_123));
+        assert_eq!(decoded.ips.get("2001:db8::5").copied(), Some(1_700_000_456));
     }
 }

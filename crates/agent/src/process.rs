@@ -1577,6 +1577,28 @@ impl ProcessManager {
         merged
     }
 
+pub(crate) fn parse_xray_session_id(session_id: &str) -> Option<(String, Option<String>)> {
+    let rest = session_id.strip_prefix("xray:")?.trim();
+    if rest.is_empty() {
+        return None;
+    }
+    match rest.split_once(':') {
+        Some((email, ip)) => {
+            let email = email.trim();
+            let ip = ip.trim();
+            if email.is_empty() {
+                None
+            } else {
+                Some((
+                    email.to_string(),
+                    (!ip.is_empty()).then(|| ip.to_string()),
+                ))
+            }
+        }
+        None => Some((rest.to_string(), None)),
+    }
+}
+
     /// Returns currently active proxy sessions across Sing-box Clash API & Xray online users.
     pub async fn get_sessions(&mut self) -> Vec<ActiveSession> {
         let mut sessions = Vec::new();
@@ -1596,20 +1618,53 @@ impl ProcessManager {
         }
 
         if self.xray_running() {
+            let fallback_proto = self
+                .current_inbounds
+                .iter()
+                .find(|ib| ib.enable && xray::is_xray_protocol(ib.protocol))
+                .map(|ib| ib.protocol);
             if let Ok(online_users) = self.xray_tonic.get_all_online_users().await {
+                let now_unix = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.as_secs())
+                    .unwrap_or(0);
                 for user in online_users {
-                    sessions.push(ActiveSession {
-                        id: format!("xray:{user}"),
-                        client_id: Some(user.clone()),
-                        username: Some(user),
-                        inbound_tag: "xray".to_string(),
-                        protocol: None,
-                        source_ip: String::new(),
-                        destination: None,
-                        uptime_secs: 0,
-                        upload: 0,
-                        download: 0,
-                    });
+                    let online_ips = self
+                        .xray_tonic
+                        .get_user_online_ips(&user)
+                        .await
+                        .unwrap_or_default();
+                    if online_ips.is_empty() {
+                        sessions.push(ActiveSession {
+                            id: format!("xray:{user}"),
+                            client_id: Some(user.clone()),
+                            username: Some(user),
+                            inbound_tag: "xray".to_string(),
+                            protocol: fallback_proto,
+                            source_ip: String::new(),
+                            destination: None,
+                            uptime_secs: 0,
+                            upload: 0,
+                            download: 0,
+                        });
+                    } else {
+                        for (ip, ts) in online_ips {
+                            let seen_u64 = u64::try_from(ts).unwrap_or(now_unix);
+                            let age = now_unix.saturating_sub(seen_u64);
+                            sessions.push(ActiveSession {
+                                id: format!("xray:{user}:{ip}"),
+                                client_id: Some(user.clone()),
+                                username: Some(user.clone()),
+                                inbound_tag: "xray".to_string(),
+                                protocol: fallback_proto,
+                                source_ip: ip,
+                                destination: None,
+                                uptime_secs: age,
+                                upload: 0,
+                                download: 0,
+                            });
+                        }
+                    }
                 }
             }
         }
@@ -1620,45 +1675,115 @@ impl ProcessManager {
     /// Terminates matching active sessions (`session_id`, `client_id`, or `source_ip`).
     pub async fn drop_session(&mut self, cmd: &DropSessionCmd) -> Result<usize, String> {
         let mut dropped = 0usize;
-        if !self.singbox_running() {
-            return Ok(0);
-        }
 
-        if let Some(ref sid) = cmd.session_id.as_ref().filter(|s| !s.trim().is_empty()) {
-            drop_singbox_connection(
-                &self.http_client,
-                &self.config.singbox_api_addr,
-                Some(self.singbox_api_secret.as_str()),
-                sid,
-            )
-            .await?;
-            return Ok(1);
-        }
-
-        let sessions = self.get_sessions().await;
-        for s in sessions {
-            if s.id.starts_with("xray:") {
-                continue;
-            }
-            let match_client = cmd
-                .client_id
-                .as_deref()
-                .is_some_and(|cid| s.client_id.as_deref() == Some(cid));
-            let match_ip = cmd
-                .source_ip
-                .as_deref()
-                .is_some_and(|ip| s.source_ip == ip);
-            if match_client || match_ip {
-                if drop_singbox_connection(
-                    &self.http_client,
-                    &self.config.singbox_api_addr,
-                    Some(self.singbox_api_secret.as_str()),
-                    &s.id,
-                )
-                .await
-                .is_ok()
-                {
+        if self.singbox_running() {
+            if let Some(ref sid) = cmd.session_id.as_ref().filter(|s| !s.trim().is_empty()) {
+                if !sid.starts_with("xray:") {
+                    drop_singbox_connection(
+                        &self.http_client,
+                        &self.config.singbox_api_addr,
+                        Some(self.singbox_api_secret.as_str()),
+                        sid,
+                    )
+                    .await?;
                     dropped += 1;
+                }
+            } else {
+                let sessions = self.get_sessions().await;
+                for s in sessions {
+                    if s.id.starts_with("xray:") {
+                        continue;
+                    }
+                    let match_client = cmd
+                        .client_id
+                        .as_deref()
+                        .is_some_and(|cid| s.client_id.as_deref() == Some(cid) || s.username.as_deref() == Some(cid));
+                    let match_ip = cmd
+                        .source_ip
+                        .as_deref()
+                        .is_some_and(|ip| s.source_ip == ip);
+                    if (match_client || match_ip)
+                        && drop_singbox_connection(
+                            &self.http_client,
+                            &self.config.singbox_api_addr,
+                            Some(self.singbox_api_secret.as_str()),
+                            &s.id,
+                        )
+                        .await
+                        .is_ok()
+                    {
+                        dropped += 1;
+                    }
+                }
+            }
+        }
+
+        if self.xray_running() {
+            use crate::cores::str_or_empty;
+            use crate::cores::xray_grpc::{normalize_users_for_inbound, UserOp};
+            use mypanel_proto::links::is_ss2022;
+            use std::collections::HashSet;
+
+            let mut target_users: HashSet<String> = HashSet::new();
+            if let Some(ref sid) = cmd.session_id.as_deref() {
+                if let Some((email, _ip)) = Self::parse_xray_session_id(sid) {
+                    target_users.insert(email);
+                }
+            }
+            if let Some(cid) = cmd.client_id.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                target_users.insert(cid.to_string());
+            }
+            if target_users.is_empty() {
+                if let Some(target_ip) = cmd.source_ip.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                    let current = self.get_sessions().await;
+                    for s in current {
+                        if s.id.starts_with("xray:") && s.source_ip == target_ip {
+                            if let Some(u) = s.username.or(s.client_id) {
+                                target_users.insert(u);
+                            }
+                        }
+                    }
+                }
+            }
+
+            if !target_users.is_empty() {
+                let mut add_back: Vec<UserOp> = Vec::new();
+                for ib in self.current_inbounds.iter().filter(|i| i.enable && xray::is_xray_protocol(i.protocol)) {
+                    let method = {
+                        let m = str_or_empty(&ib.settings, "method");
+                        if m.is_empty() { "aes-256-gcm".to_string() } else { m.to_string() }
+                    };
+                    let Ok(users) = normalize_users_for_inbound(ib) else {
+                        continue;
+                    };
+                    if ib.protocol == Protocol::Shadowsocks && users.len() <= 1 && !is_ss2022(&method) {
+                        continue;
+                    }
+                    for u in users {
+                        if target_users.contains(&u.email) || target_users.contains(&u.id) {
+                            let rem = UserOp::Remove {
+                                inbound_tag: ib.tag.clone(),
+                                email: u.email.clone(),
+                            };
+                            if self.xray_tonic.alter_inbound(&rem).await.is_ok() {
+                                dropped += 1;
+                                add_back.push(UserOp::Add {
+                                    inbound_tag: ib.tag.clone(),
+                                    protocol: ib.protocol,
+                                    user: u,
+                                    cipher_or_method: method.clone(),
+                                });
+                            }
+                        }
+                    }
+                }
+                if !add_back.is_empty() {
+                    tokio::time::sleep(Duration::from_millis(150)).await;
+                    for op in add_back {
+                        if let Err(e) = self.xray_tonic.alter_inbound(&op).await {
+                            tracing::warn!(error = %e, "failed to re-add Xray user after session eviction");
+                        }
+                    }
                 }
             }
         }
@@ -2145,5 +2270,23 @@ mod apply_tests {
         assert_eq!(cores["reload"]["restartedCores"][0], "xray");
         assert_eq!(cores["restarts"]["xray"], 1);
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn parse_xray_session_id_handles_v4_v6_and_plain_users() {
+        assert_eq!(
+            ProcessManager::parse_xray_session_id("xray:alice"),
+            Some(("alice".to_string(), None))
+        );
+        assert_eq!(
+            ProcessManager::parse_xray_session_id("xray:alice:203.0.113.5"),
+            Some(("alice".to_string(), Some("203.0.113.5".to_string())))
+        );
+        assert_eq!(
+            ProcessManager::parse_xray_session_id("xray:alice:2001:db8::1"),
+            Some(("alice".to_string(), Some("2001:db8::1".to_string())))
+        );
+        assert_eq!(ProcessManager::parse_xray_session_id("singbox-123"), None);
+        assert_eq!(ProcessManager::parse_xray_session_id("xray:"), None);
     }
 }

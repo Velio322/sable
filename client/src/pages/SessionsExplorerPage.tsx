@@ -319,6 +319,17 @@ export function SessionsExplorerPage() {
                         </td>
                         <td className="py-1.5 px-2">
                           <div className="flex items-center gap-1.5">
+                            <Badge
+                              variant="outline"
+                              className={cn(
+                                'text-[10px] font-mono',
+                                s.id.startsWith('xray:') || s.inboundTag === 'xray'
+                                  ? 'border-sky-500/40 bg-sky-500/10 text-sky-400'
+                                  : 'border-emerald-500/40 bg-emerald-500/10 text-emerald-400',
+                              )}
+                            >
+                              {s.id.startsWith('xray:') || s.inboundTag === 'xray' ? 'Xray' : 'Sing-box'}
+                            </Badge>
                             {s.protocol && (
                               <Badge
                                 variant="outline"
@@ -327,7 +338,7 @@ export function SessionsExplorerPage() {
                                 {s.protocol}
                               </Badge>
                             )}
-                            {s.inboundTag && (
+                            {s.inboundTag && s.inboundTag !== 'xray' && (
                               <span className="font-mono text-muted-foreground">{s.inboundTag}</span>
                             )}
                           </div>

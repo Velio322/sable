@@ -15,7 +15,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Checkbox } from '@/components/ui/checkbox';
 import { NodePicker } from '@/components/clients/NodePicker';
-import { clientsApi, getApiErrorMessage, nodesApi } from '@/lib/api';
+import { clientsApi, getApiErrorMessage, nodesApi, squadsApi } from '@/lib/api';
 import { PROTOCOLS } from '@/lib/core-utils';
 import { buildSubUrl, generateRandomPassword } from '@/pages/clients/utils';
 import { useUiStore } from '@/lib/store';
@@ -53,6 +53,9 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
   const [resetStrategy, setResetStrategy] = useState<TrafficResetStrategy>('NO_RESET');
   const [trafficResetDay, setTrafficResetDay] = useState('1');
   const [deviceLimit, setDeviceLimit] = useState('');
+  const [ipLimit, setIpLimit] = useState('');
+  const [externalSquadId, setExternalSquadId] = useState('none');
+  const [internalSquadIds, setInternalSquadIds] = useState<string[]>([]);
   const [note, setNote] = useState('');
   const [saving, setSaving] = useState(false);
 
@@ -66,6 +69,18 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
   const { data: nodes = [] } = useQuery({
     queryKey: ['nodes'],
     queryFn: () => nodesApi.list(),
+    enabled: open,
+  });
+
+  const { data: internalSquads = [] } = useQuery({
+    queryKey: ['internal-squads'],
+    queryFn: () => squadsApi.listInternal(),
+    enabled: open,
+  });
+
+  const { data: externalSquads = [] } = useQuery({
+    queryKey: ['external-squads'],
+    queryFn: () => squadsApi.listExternal(),
     enabled: open,
   });
 
@@ -83,6 +98,9 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
       setResetStrategy('NO_RESET');
       setTrafficResetDay('1');
       setDeviceLimit('');
+      setIpLimit('');
+      setExternalSquadId('none');
+      setInternalSquadIds([]);
       setNote('');
       setCreatedCreds(null);
     }
@@ -154,6 +172,9 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
         trafficResetDay:
           resetStrategy === 'MONTH' ? Math.max(1, Math.min(28, Number(trafficResetDay) || 1)) : undefined,
         deviceLimit: deviceLimit.trim() !== '' ? Number(deviceLimit) : null,
+        ipLimit: ipLimit.trim() !== '' && Number(ipLimit) > 0 ? Number(ipLimit) : null,
+        externalSquadId: externalSquadId !== 'none' ? externalSquadId : undefined,
+        internalSquadIds: internalSquadIds.length > 0 ? internalSquadIds : undefined,
         note: note.trim() || undefined,
       });
 
@@ -361,6 +382,34 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
                   onChange={(e) => setDeviceLimit(e.target.value)}
                 />
               </div>
+              <div className="space-y-1.5">
+                <Label>{isRu ? 'Лимит одновременных IP (0 = ∞)' : 'Concurrent IP Limit (0 = unlimited)'}</Label>
+                <Input
+                  type="number"
+                  min={0}
+                  placeholder={isRu ? 'Без лимита' : 'Unlimited'}
+                  value={ipLimit}
+                  onChange={(e) => setIpLimit(e.target.value)}
+                />
+              </div>
+              {externalSquads.length > 0 && (
+                <div className="space-y-1.5">
+                  <Label>{isRu ? 'External Squad (подписка)' : 'External Squad (Subscription Profile)'}</Label>
+                  <Select value={externalSquadId} onValueChange={setExternalSquadId}>
+                    <SelectTrigger>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectContent>
+                      <SelectItem value="none">{isRu ? 'По умолчанию (без сквада)' : 'Default (None)'}</SelectItem>
+                      {externalSquads.map((sq) => (
+                        <SelectItem key={sq.id} value={sq.id}>
+                          {sq.name}
+                        </SelectItem>
+                      ))}
+                    </SelectContent>
+                  </Select>
+                </div>
+              )}
               {resetStrategy === 'MONTH' && (
                 <div className="space-y-1.5">
                   <Label>{isRu ? 'День сброса (1–28)' : 'Reset Day (1–28)'}</Label>
@@ -403,6 +452,36 @@ export function CreateClientModal({ open, onOpenChange, plans, onCreated }: Crea
                 onSelectedNodeIdsChange={setSelectedNodeIds}
               />
             </div>
+
+            {internalSquads.length > 0 && (
+              <div className="space-y-2">
+                <Label>{isRu ? 'Внутренние сквады (группы инбаундов)' : 'Internal Squads (Inbound Groups)'}</Label>
+                <div className="flex flex-wrap gap-2">
+                  {internalSquads.map((sq) => {
+                    const checked = internalSquadIds.includes(sq.id);
+                    return (
+                      <label
+                        key={sq.id}
+                        className="flex cursor-pointer items-center gap-1.5 rounded-md border px-2.5 py-1 text-xs hover:bg-accent/40"
+                      >
+                        <Checkbox
+                          checked={checked}
+                          onCheckedChange={() =>
+                            setInternalSquadIds((prev) =>
+                              prev.includes(sq.id) ? prev.filter((id) => id !== sq.id) : [...prev, sq.id],
+                            )
+                          }
+                        />
+                        <span>{sq.name}</span>
+                        <span className="font-mono text-[10px] text-muted-foreground">
+                          ({sq.inboundIds.length})
+                        </span>
+                      </label>
+                    );
+                  })}
+                </div>
+              </div>
+            )}
 
             <div className="space-y-1.5">
               <Label>{isRu ? 'Заметка' : 'Note'}</Label>

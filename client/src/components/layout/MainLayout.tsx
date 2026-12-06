@@ -43,6 +43,7 @@ const ROUTE_LABEL_KEYS: Record<string, string> = {
   'hwid-inspector': 'nav.inspectors',
   'torrent-blocker': 'nav.inspectors',
   plans: 'nav.plans',
+  squads: 'nav.squads',
   resellers: 'nav.resellers',
   templates: 'nav.templates',
   srr: 'nav.srr',
