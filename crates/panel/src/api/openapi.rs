@@ -200,6 +200,42 @@ pub fn build_openapi() -> OpenApi {
         ],
     );
     add("/api/v1/inbounds/probe-sni", vec![("post", op("Inbounds", "Probe Reality SNI target TLS 1.3 and ALPN support", true, vec![], true, false))]);
+    add("/api/v1/inbounds/scan-sni", vec![("post", op("Inbounds", "Batch-scan candidate Reality SNI domains and rank by latency", true, vec![], true, false))]);
+    add(
+        "/api/v1/network/cascades",
+        vec![
+            ("get", op("Nodes", "List Bridge -> Exit cascade links", true, vec![], false, false)),
+            ("post", op("Nodes", "Create Bridge -> Exit cascade tunnel link", true, vec![], true, true)),
+        ],
+    );
+    add(
+        "/api/v1/network/warp/{node_id}",
+        vec![
+            ("get", op("Nodes", "Get node Cloudflare WARP outbound config", true, vec![path_param("node_id", "Node ID")], false, false)),
+            ("post", op("Nodes", "Configure and push Cloudflare WARP outbound on node", true, vec![path_param("node_id", "Node ID")], true, false)),
+        ],
+    );
+    add(
+        "/api/v1/network/acme",
+        vec![
+            ("get", op("Nodes", "List Auto-ACME TLS certificates across nodes", true, vec![], false, false)),
+            ("post", op("Nodes", "Register Auto-ACME TLS domain certificate", true, vec![], true, true)),
+        ],
+    );
+    add(
+        "/api/v1/awg/interfaces",
+        vec![
+            ("get", op("Nodes", "List AmneziaWG 1.5 server interfaces", true, vec![], false, false)),
+            ("post", op("Nodes", "Create AmneziaWG 1.5 server interface with obfuscation params", true, vec![], true, true)),
+        ],
+    );
+    add(
+        "/api/v1/awg/interfaces/{id}/peers",
+        vec![
+            ("get", op("Nodes", "List AmneziaWG peers on interface", true, vec![path_param("id", "Interface ID")], false, false)),
+            ("post", op("Nodes", "Provision a new AmneziaWG peer and allocate IP", true, vec![path_param("id", "Interface ID")], true, true)),
+        ],
+    );
     add(
         "/api/v1/hosts",
         vec![

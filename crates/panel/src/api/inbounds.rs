@@ -24,6 +24,7 @@ pub fn router() -> Router<AppState> {
         .route("/validate", post(validate_xray_config))
         .route("/generate-keys", post(generate_protocol_keys))
         .route("/probe-sni", post(probe_sni))
+        .route("/scan-sni", post(scan_sni))
         .route(
             "/xray-profile/{node_id}",
             get(get_node_xray_profile).put(save_node_xray_profile),
@@ -1589,6 +1590,26 @@ async fn save_node_xray_profile(
         "pushed": pushed,
         "validation": validation,
         "savedProfile": stored_val,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ScanSniReq {
+    targets: Option<Vec<String>>,
+}
+
+async fn scan_sni(
+    user: AuthUser,
+    AppJson(body): AppJson<ScanSniReq>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    let custom = body.targets.unwrap_or_default();
+    let results = sni_probe::scan_sni_candidates(&custom).await;
+    let recommended = results.iter().find(|r| r.suitable).cloned();
+    Ok(Json(json!({
+        "results": results,
+        "recommended": recommended,
     })))
 }
 

@@ -359,6 +359,92 @@ pub async fn probe_reality_target(
     })
 }
 
+pub const DEFAULT_REALITY_SNI_CANDIDATES: &[&str] = &[
+    "www.microsoft.com",
+    "www.apple.com",
+    "dl.google.com",
+    "cdn.jsdelivr.net",
+    "aws.amazon.com",
+    "www.cloudflare.com",
+    "www.samsung.com",
+    "www.oracle.com",
+    "github.com",
+    "www.yahoo.com",
+    "www.nvidia.com",
+    "www.amd.com",
+];
+
+pub fn sort_sni_scan_results(results: &mut [SniProbeResult]) {
+    results.sort_by(|a, b| {
+        (!a.suitable)
+            .cmp(&(!b.suitable))
+            .then_with(|| (!a.reachable).cmp(&(!b.reachable)))
+            .then_with(|| a.latency_ms.cmp(&b.latency_ms))
+    });
+}
+
+/// Concurrently probes candidate Reality SNI domains and ranks suitable TLS 1.3 + HTTP/2 targets by latency.
+pub async fn scan_sni_candidates(custom_targets: &[String]) -> Vec<SniProbeResult> {
+    use futures_util::stream::{self, StreamExt};
+    use std::collections::HashSet;
+
+    let mut targets: Vec<String> = Vec::new();
+    let mut seen = HashSet::new();
+    if custom_targets.is_empty() {
+        for &c in DEFAULT_REALITY_SNI_CANDIDATES {
+            if seen.insert(c.to_string()) {
+                targets.push(c.to_string());
+            }
+        }
+    } else {
+        for raw in custom_targets {
+            let trimmed = raw.trim();
+            if trimmed.is_empty() {
+                continue;
+            }
+            let lower = trimmed.to_ascii_lowercase();
+            if seen.insert(lower) {
+                targets.push(trimmed.to_string());
+                if targets.len() >= 25 {
+                    break;
+                }
+            }
+        }
+    }
+
+    let mut results: Vec<SniProbeResult> = stream::iter(targets)
+        .map(|target| async move {
+            match probe_reality_target(&target, None).await {
+                Ok(res) => res,
+                Err(err) => SniProbeResult {
+                    target: target.clone(),
+                    sni: target,
+                    resolved_ip: None,
+                    reachable: false,
+                    tls13: false,
+                    tls_version: None,
+                    alpn: None,
+                    h2: false,
+                    cert_valid_time: false,
+                    sni_matches_cert: false,
+                    cert_subject: None,
+                    cert_issuer: None,
+                    cert_san: Vec::new(),
+                    cert_not_after: None,
+                    latency_ms: 0,
+                    suitable: false,
+                    issues: vec![err.to_string()],
+                },
+            }
+        })
+        .buffer_unordered(6)
+        .collect()
+        .await;
+
+    sort_sni_scan_results(&mut results);
+    results
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -402,5 +488,45 @@ mod tests {
         assert!(probe_reality_target("169.254.169.254:443", None)
             .await
             .is_err());
+    }
+
+    #[test]
+    fn sort_sni_scan_results_orders_suitable_then_lowest_latency() {
+        let mk = |target: &str, suitable: bool, reachable: bool, latency_ms: u64| SniProbeResult {
+            target: target.into(),
+            sni: target.into(),
+            resolved_ip: None,
+            reachable,
+            tls13: suitable,
+            tls_version: None,
+            alpn: None,
+            h2: suitable,
+            cert_valid_time: suitable,
+            sni_matches_cert: suitable,
+            cert_subject: None,
+            cert_issuer: None,
+            cert_san: Vec::new(),
+            cert_not_after: None,
+            latency_ms,
+            suitable,
+            issues: Vec::new(),
+        };
+        let mut list = vec![
+            mk("slow.example.com", true, true, 120),
+            mk("down.example.com", false, false, 1),
+            mk("tls12.example.com", false, true, 15),
+            mk("fast.example.com", true, true, 22),
+        ];
+        sort_sni_scan_results(&mut list);
+        let names: Vec<&str> = list.iter().map(|r| r.target.as_str()).collect();
+        assert_eq!(
+            names,
+            vec![
+                "fast.example.com",
+                "slow.example.com",
+                "tls12.example.com",
+                "down.example.com",
+            ]
+        );
     }
 }

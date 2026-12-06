@@ -3,6 +3,8 @@ import { useSearchParams } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import {
   Activity,
+  Check,
+  Copy,
   Cpu,
   Edit,
   FileCode2,
@@ -10,11 +12,19 @@ import {
   Network,
   Plus,
   Power,
+  Radar,
   Search,
   Server,
   Shield,
   Trash2,
 } from 'lucide-react';
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Input } from '@/components/ui/input';
@@ -54,7 +64,8 @@ import { PROTOCOL_COLORS, PROTOCOLS, cn, getCoreForProtocol } from '@/lib/core-u
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
-import type { HostOverride, Inbound, InboundProbeResult } from '@/types';
+import type { HostOverride, Inbound, InboundProbeResult, SniScanEntry } from '@/types';
+import { useCopyFeedback } from '@/hooks/use-copy-feedback';
 
 export function InboundsPage() {
   const { t } = useTranslation();
@@ -80,6 +91,36 @@ export function InboundsPage() {
   const [editing, setEditing] = useState<Inbound | null>(null);
   const [probeResults, setProbeResults] = useState<Record<string, InboundProbeResult>>({});
   const [probingId, setProbingId] = useState<string | null>(null);
+  const [sniScanOpen, setSniScanOpen] = useState(false);
+  const [sniCustomInput, setSniCustomInput] = useState('');
+  const [sniScanResults, setSniScanResults] = useState<SniScanEntry[]>([]);
+  const [copiedSni, copySni] = useCopyFeedback();
+
+  const scanSniMut = useMutation({
+    mutationFn: () => {
+      const targets = sniCustomInput
+        .split(/[\s,]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      return inboundsApi.scanSni(targets.length > 0 ? targets : undefined);
+    },
+    onSuccess: (res) => {
+      setSniScanResults(res.results);
+      if (res.recommended) {
+        toast({
+          title: isRu ? `Лучший SNI: ${res.recommended.sni}` : `Best SNI: ${res.recommended.sni}`,
+          description: `${res.recommended.latencyMs} ms · TLS 1.3 + HTTP/2`,
+          variant: 'success',
+        });
+      }
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка сканера SNI' : 'SNI scan failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
 
   useEffect(() => {
     if (searchParams.get('create') === '1') {
@@ -264,6 +305,17 @@ export function InboundsPage() {
         actions={
           <>
             <ViewModeToggle value={viewMode} onChange={setViewMode} isRu={isRu} />
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => {
+                setSniScanOpen(true);
+                if (sniScanResults.length === 0) scanSniMut.mutate();
+              }}
+            >
+              <Radar className="h-4 w-4" />
+              {isRu ? 'SNI Сканер' : 'SNI Scanner'}
+            </Button>
             <Button
               variant="outline"
               size="sm"
@@ -638,6 +690,89 @@ export function InboundsPage() {
         loading={deleteMut.isPending}
         onConfirm={() => confirmDeleteInbound && deleteMut.mutate(confirmDeleteInbound.id)}
       />
+
+      <Dialog open={sniScanOpen} onOpenChange={setSniScanOpen}>
+        <DialogContent size="2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <Radar className="h-4 w-4 text-primary" />
+              <span>{isRu ? 'Пакетный сканер Reality SNI' : 'Reality SNI Batch Scanner'}</span>
+            </DialogTitle>
+            <DialogDescription>
+              {isRu
+                ? 'Проверяет TLS 1.3, HTTP/2 ALPN, совпадение сертификата и задержку. Оставьте пустым для проверки топ-12 целей.'
+                : 'Tests TLS 1.3, HTTP/2 ALPN, SAN match, and RTT latency. Leave blank to probe 12 curated targets.'}
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="flex gap-2">
+              <Input
+                value={sniCustomInput}
+                onChange={(e) => setSniCustomInput(e.target.value)}
+                placeholder="www.microsoft.com, cdn.jsdelivr.net, ..."
+              />
+              <Button loading={scanSniMut.isPending} onClick={() => scanSniMut.mutate()}>
+                <Search className="h-4 w-4" />
+                {isRu ? 'Сканировать' : 'Scan'}
+              </Button>
+            </div>
+            <div className="max-h-80 overflow-auto rounded-lg border">
+              <table className="data-table w-full text-xs">
+                <thead className="bg-muted/40">
+                  <tr className="border-b text-left text-muted-foreground">
+                    <th className="py-1.5 px-2">SNI / Target</th>
+                    <th className="py-1.5 px-2">Reality</th>
+                    <th className="py-1.5 px-2">TLS / ALPN</th>
+                    <th className="py-1.5 px-2">RTT</th>
+                    <th className="py-1.5 px-2 text-right">{t('common.actions')}</th>
+                  </tr>
+                </thead>
+                <tbody>
+                  {sniScanResults.map((row) => (
+                    <tr key={row.target} className="border-b border-border/50 last:border-b-0">
+                      <td className="py-1.5 px-2 font-mono">
+                        <div>{row.sni}</div>
+                        {row.resolvedIp && (
+                          <div className="text-[10px] text-muted-foreground">{row.resolvedIp}</div>
+                        )}
+                      </td>
+                      <td className="py-1.5 px-2">
+                        <Badge variant={row.suitable ? 'success' : row.reachable ? 'warning' : 'destructive'} className="text-[10px]">
+                          {row.suitable ? 'OK' : row.reachable ? 'Partial' : 'Down'}
+                        </Badge>
+                      </td>
+                      <td className="py-1.5 px-2 font-mono text-[11px]">
+                        {row.tlsVersion || '—'} · {row.alpn || '—'}
+                      </td>
+                      <td className="py-1.5 px-2 font-mono tabular-nums">
+                        {row.reachable ? `${row.latencyMs} ms` : '—'}
+                      </td>
+                      <td className="py-1.5 px-2 text-right">
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          className="h-7 text-xs"
+                          onClick={() => copySni(row.sni, row.sni)}
+                        >
+                          {copiedSni === row.sni ? <Check className="h-3 w-3 text-emerald-400" /> : <Copy className="h-3 w-3" />}
+                          {isRu ? 'Копировать' : 'Copy'}
+                        </Button>
+                      </td>
+                    </tr>
+                  ))}
+                  {sniScanResults.length === 0 && !scanSniMut.isPending && (
+                    <tr>
+                      <td colSpan={5} className="py-6 text-center text-muted-foreground">
+                        {isRu ? 'Нажмите Сканировать' : 'Click Scan to probe SNI targets'}
+                      </td>
+                    </tr>
+                  )}
+                </tbody>
+              </table>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

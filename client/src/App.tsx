@@ -18,6 +18,9 @@ const ClientTrafficPage = lazy(() =>
   import('@/pages/clients/ClientTrafficPage').then((m) => ({ default: m.ClientTrafficPage })),
 );
 const RoutingPage = lazy(() => import('@/pages/RoutingPage').then((m) => ({ default: m.RoutingPage })));
+const NetworkLabPage = lazy(() =>
+  import('@/pages/NetworkLabPage').then((m) => ({ default: m.NetworkLabPage })),
+);
 const MonitoringPage = lazy(() => import('@/pages/MonitoringPage').then((m) => ({ default: m.MonitoringPage })));
 const SessionsExplorerPage = lazy(() =>
   import('@/pages/SessionsExplorerPage').then((m) => ({ default: m.SessionsExplorerPage })),
@@ -93,6 +96,7 @@ export function App() {
             <Route path="/clients" element={<ClientsPage />} />
             <Route path="/clients/:id/traffic" element={<ClientTrafficPage />} />
             <Route path="/routing" element={<RoutingPage />} />
+            <Route path="/network" element={<NetworkLabPage />} />
             <Route path="/monitoring" element={<MonitoringPage />} />
             <Route path="/sessions" element={<SessionsExplorerPage />} />
             <Route path="/logs" element={<NodeLogsPage />} />

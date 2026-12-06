@@ -35,6 +35,7 @@ const ROUTE_LABEL_KEYS: Record<string, string> = {
   hosts: 'nav.hosts',
   clients: 'nav.clients',
   routing: 'nav.routing',
+  network: 'nav.network',
   monitoring: 'nav.monitoring',
   sessions: 'nav.sessions',
   logs: 'nav.logs',

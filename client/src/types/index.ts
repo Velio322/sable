@@ -763,3 +763,114 @@ export interface ExternalSquad {
   createdAt: string;
   updatedAt?: string;
 }
+
+export interface CascadeLink {
+  id: string;
+  name: string;
+  bridgeNodeId: string;
+  bridgeNodeName: string;
+  exitNodeId: string;
+  exitNodeName: string;
+  exitInboundId: string;
+  exitInboundTag: string;
+  exitProtocol: Protocol;
+  exitPort: number;
+  outboundTag: string;
+  bridgeInboundTags: string[];
+  domains: string[];
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface WarpConfig {
+  nodeId: string;
+  enabled: boolean;
+  hasPrivateKey: boolean;
+  peerPublicKey: string;
+  endpoint: string;
+  localAddresses: string[];
+  reserved: number[];
+  mtu: number;
+  domains: string[];
+  routeAll: boolean;
+}
+
+export interface AwgInterface {
+  id: string;
+  nodeId: string;
+  nodeName: string;
+  nodeHost: string;
+  name: string;
+  listenPort: number;
+  subnet: string;
+  serverIp: string;
+  publicKey: string;
+  dns: string;
+  mtu: number;
+  jc: number;
+  jmin: number;
+  jmax: number;
+  s1: number;
+  s2: number;
+  h1: number;
+  h2: number;
+  h3: number;
+  h4: number;
+  endpoint?: string | null;
+  enabled: boolean;
+  peerCount: number;
+  createdAt: string;
+}
+
+export interface AwgPeer {
+  id: string;
+  interfaceId: string;
+  clientId?: string | null;
+  name: string;
+  publicKey: string;
+  assignedIp: string;
+  allowedIps: string;
+  enabled: boolean;
+  createdAt: string;
+}
+
+export interface NodeAcmeCert {
+  id: string;
+  nodeId: string;
+  nodeName: string;
+  domain: string;
+  email: string;
+  provider: string;
+  challengeType: string;
+  certPath: string;
+  keyPath: string;
+  status: string;
+  lastIssuedAt?: string | null;
+  expiresAt?: string | null;
+  lastError?: string | null;
+  autoRenew: boolean;
+  installCommand: string;
+  createdAt: string;
+}
+
+export interface SniScanEntry {
+  target: string;
+  sni: string;
+  resolvedIp?: string | null;
+  reachable: boolean;
+  tls13: boolean;
+  tlsVersion?: string | null;
+  alpn?: string | null;
+  h2: boolean;
+  certValidTime: boolean;
+  sniMatchesCert: boolean;
+  certIssuer?: string | null;
+  latencyMs: number;
+  suitable: boolean;
+  issues: string[];
+}
+
+export interface SniScanResponse {
+  results: SniScanEntry[];
+  recommended?: SniScanEntry | null;
+}

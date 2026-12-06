@@ -10,6 +10,7 @@ import {
   ChevronsRight,
   Cpu,
   FileCode2,
+  GitBranch,
   Globe,
   HardDrive,
   Layers,
@@ -80,6 +81,7 @@ const NAV_GROUPS: NavGroup[] = [
     items: [
       { to: '/hosts', labelKey: 'nav.hosts', icon: Globe },
       { to: '/routing', labelKey: 'nav.routing', icon: Waypoints },
+      { to: '/network', labelKey: 'nav.network', icon: GitBranch, roles: ['SUPER_ADMIN', 'ADMIN'] },
       { to: '/plans', labelKey: 'nav.plans', icon: Sparkles, roles: ['SUPER_ADMIN', 'ADMIN'] },
       { to: '/squads', labelKey: 'nav.squads', icon: Layers, roles: ['SUPER_ADMIN', 'ADMIN'] },
       { to: '/resellers', labelKey: 'nav.resellers', icon: UserCheck, roles: ['SUPER_ADMIN', 'ADMIN'] },

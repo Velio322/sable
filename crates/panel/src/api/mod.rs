@@ -1,5 +1,6 @@
 pub mod audit;
 pub mod auth;
+pub mod awg;
 pub mod backup;
 pub mod branding;
 pub mod clients;
@@ -13,6 +14,7 @@ pub mod install_assets;
 pub mod logs;
 pub mod middleware;
 pub mod monitoring;
+pub mod network_tools;
 pub mod node_api;
 pub mod node_join;
 pub mod nodes;
@@ -101,6 +103,8 @@ pub fn router(state: AppState) -> Router {
         .nest("/branding", branding::router())
         .nest("/sessions", sessions_explorer::router())
         .nest("/squads", squads::router())
+        .nest("/network", network_tools::router())
+        .nest("/awg", awg::router())
         .nest("/logs", logs::router())
         .nest("/inspector", srh::router())
         .nest("/infra-billing", infra_billing::router())

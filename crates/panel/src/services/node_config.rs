@@ -125,6 +125,29 @@ pub async fn build(state: &AppState, node_id: &str) -> AppResult<Vec<InboundConf
     .fetch_all(&state.db)
     .await?;
 
+    // Bulk fetch enabled CascadeLinks targeting these exit inbounds
+    let cascade_rows = sqlx::query(
+        r#"SELECT id, "exitInboundId" AS exit_inbound_id, "clientUuid" AS client_uuid
+           FROM "CascadeLink"
+           WHERE "exitInboundId" = ANY($1::text[]) AND enabled = true
+           ORDER BY "createdAt" ASC, id ASC"#,
+    )
+    .bind(&inbound_ids)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let mut cascades_by_inbound: HashMap<String, Vec<(String, String)>> = HashMap::new();
+    for cr in cascade_rows {
+        if let (Ok(iid), Ok(cid), Ok(cuuid)) = (
+            cr.try_get::<String, _>("exit_inbound_id"),
+            cr.try_get::<String, _>("id"),
+            cr.try_get::<String, _>("client_uuid"),
+        ) {
+            cascades_by_inbound.entry(iid).or_default().push((cid, cuuid));
+        }
+    }
+
     let mut all_shares = Vec::with_capacity(share_rows.len());
     for r in share_rows {
         all_shares.push(ShareRow {
@@ -211,6 +234,24 @@ pub async fn build(state: &AppState, node_id: &str) -> AppResult<Vec<InboundConf
                 flow: flow.clone(),
                 level: 0,
             });
+        }
+
+        if let Some(cascades) = cascades_by_inbound.get(&inbound_id) {
+            for (cid, cuuid) in cascades {
+                let sec = normalize_ss_secret(cuuid, protocol, ss_method);
+                let cname = format!("cascade-{cid}");
+                users.push(NodeUser {
+                    id: cuuid.clone(),
+                    username: cname.clone(),
+                    uuid: cuuid.clone(),
+                    email: cname.clone(),
+                    name: cname,
+                    password: Some(sec.clone()),
+                    auth: Some(sec),
+                    flow: flow.clone(),
+                    level: 0,
+                });
+            }
         }
 
         let shares: Vec<&ShareRow> = all_shares

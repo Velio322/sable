@@ -8,8 +8,11 @@ type AuthenticationResponseJSON = Awaited<ReturnType<typeof startAuthentication>
 import type {
   ApiKeyItem,
   AuditLog,
+  AwgInterface,
+  AwgPeer,
   BackupLog,
   BrandingConfig,
+  CascadeLink,
   Client,
   ClientLinksResponse,
   ClientNodesResponse,
@@ -25,6 +28,7 @@ import type {
   InfraProvider,
   InternalSquad,
   LoginResult,
+  NodeAcmeCert,
   NodeItem,
   NodeLogEntry,
   NodeMonitoringMetrics,
@@ -36,6 +40,7 @@ import type {
   Reseller,
   RoutingRule,
   SessionEntry,
+  SniScanResponse,
   SrhEntry,
   SrrRule,
   SubscriptionTemplate,
@@ -44,6 +49,7 @@ import type {
   TorrentBlockerReport,
   TrafficChartPoint,
   User,
+  WarpConfig,
   WebhookItem,
 } from '@/types';
 
@@ -745,6 +751,10 @@ export const inboundsApi = {
     const { data } = await api.post<InboundProbeResult>(`/inbounds/${id}/probe`);
     return data;
   },
+  scanSni: async (targets?: string[]): Promise<SniScanResponse> => {
+    const { data } = await api.post<SniScanResponse>('/inbounds/scan-sni', { targets });
+    return data;
+  },
   createPortShare: async (inboundId: string, payload: Partial<PortShare>): Promise<PortShare> => {
     const { data } = await api.post<PortShare>(`/inbounds/${inboundId}/port-share`, payload);
     return data;
@@ -1368,5 +1378,130 @@ export const squadsApi = {
   },
   deleteExternal: async (id: string): Promise<void> => {
     await api.delete(`/squads/external/${id}`);
+  },
+};
+
+export const networkApi = {
+  listCascades: async (): Promise<CascadeLink[]> => {
+    const { data } = await api.get<CascadeLink[]>('/network/cascades');
+    return Array.isArray(data) ? data : [];
+  },
+  createCascade: async (payload: {
+    name: string;
+    bridgeNodeId: string;
+    exitInboundId: string;
+    outboundTag?: string;
+    bridgeInboundTags?: string[];
+    domains?: string[];
+  }): Promise<void> => {
+    await api.post('/network/cascades', payload);
+  },
+  updateCascade: async (id: string, payload: { enabled?: boolean; domains?: string[]; bridgeInboundTags?: string[] }): Promise<void> => {
+    await api.put(`/network/cascades/${id}`, payload);
+  },
+  deleteCascade: async (id: string): Promise<void> => {
+    await api.delete(`/network/cascades/${id}`);
+  },
+  warpGenerateKeys: async (): Promise<{
+    privateKey: string;
+    publicKey: string;
+    peerPublicKey: string;
+    endpoint: string;
+    localAddresses: string[];
+    reserved: number[];
+    mtu: number;
+  }> => {
+    const { data } = await api.post('/network/warp/generate-keys');
+    return data;
+  },
+  getWarp: async (nodeId: string): Promise<WarpConfig> => {
+    const { data } = await api.get<WarpConfig>(`/network/warp/${nodeId}`);
+    return data;
+  },
+  saveWarp: async (
+    nodeId: string,
+    payload: {
+      enabled: boolean;
+      privateKey?: string;
+      peerPublicKey?: string;
+      endpoint?: string;
+      localAddresses?: string[];
+      reserved?: number[];
+      mtu?: number;
+      domains?: string[];
+      routeAll?: boolean;
+      generateKeys?: boolean;
+    },
+  ): Promise<{ ok: boolean; enabled: boolean; publicKey?: string }> => {
+    const { data } = await api.post(`/network/warp/${nodeId}`, payload);
+    return data;
+  },
+  listAcme: async (): Promise<NodeAcmeCert[]> => {
+    const { data } = await api.get<NodeAcmeCert[]>('/network/acme');
+    return Array.isArray(data) ? data : [];
+  },
+  createAcme: async (payload: {
+    nodeId: string;
+    domain: string;
+    email: string;
+    provider?: string;
+    challengeType?: string;
+    autoRenew?: boolean;
+  }): Promise<NodeAcmeCert> => {
+    const { data } = await api.post<NodeAcmeCert>('/network/acme', payload);
+    return data;
+  },
+  verifyAcme: async (id: string): Promise<{ status: string; lastError?: string | null }> => {
+    const { data } = await api.post(`/network/acme/${id}/verify`);
+    return data;
+  },
+  deleteAcme: async (id: string): Promise<void> => {
+    await api.delete(`/network/acme/${id}`);
+  },
+};
+
+export const awgApi = {
+  listInterfaces: async (): Promise<AwgInterface[]> => {
+    const { data } = await api.get<AwgInterface[]>('/awg/interfaces');
+    return Array.isArray(data) ? data : [];
+  },
+  createInterface: async (payload: {
+    nodeId: string;
+    name?: string;
+    listenPort?: number;
+    subnet?: string;
+    dns?: string;
+    mtu?: number;
+    jc?: number;
+    jmin?: number;
+    jmax?: number;
+    s1?: number;
+    s2?: number;
+    endpoint?: string;
+  }): Promise<AwgInterface> => {
+    const { data } = await api.post<AwgInterface>('/awg/interfaces', payload);
+    return data;
+  },
+  deleteInterface: async (id: string): Promise<void> => {
+    await api.delete(`/awg/interfaces/${id}`);
+  },
+  getServerConfig: async (id: string): Promise<{ interfaceName: string; config: string; installScript: string }> => {
+    const { data } = await api.get(`/awg/interfaces/${id}/server-config`);
+    return data;
+  },
+  listPeers: async (interfaceId: string): Promise<AwgPeer[]> => {
+    const { data } = await api.get<AwgPeer[]>(`/awg/interfaces/${interfaceId}/peers`);
+    return Array.isArray(data) ? data : [];
+  },
+  createPeer: async (interfaceId: string, payload: { name: string; clientId?: string; allowedIps?: string }): Promise<AwgPeer> => {
+    const { data } = await api.post<AwgPeer>(`/awg/interfaces/${interfaceId}/peers`, payload);
+    return data;
+  },
+  getPeerConfig: async (peerId: string): Promise<{ filename: string; config: string; endpoint: string; assignedIp: string }> => {
+    const { data } = await api.get(`/awg/peers/${peerId}/config`);
+    return data;
+  },
+  deletePeer: async (peerId: string): Promise<void> => {
+    await api.delete(`/awg/peers/${peerId}`);
   },
 };
