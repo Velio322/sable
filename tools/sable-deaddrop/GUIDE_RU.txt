@@ -1,0 +1,215 @@
+================================================================================
+ПОЛНЫЙ ГАЙД ДЛЯ ЧАЙНИКОВ: sable-deaddrop (Android + VPS через S3)
+================================================================================
+
+Этот файл можно открыть в любом текстовом редакторе или на телефоне.
+Инструкция объясняет шаг за шагом, как настроить и запустить sable-deaddrop
+на телефоне Android (через Termux) и своём Linux-сервере (VPS).
+
+--------------------------------------------------------------------------------
+1. КАК ЭТО РАБОТАЕТ (ПРОСТЫМИ СЛОВАМИ)
+--------------------------------------------------------------------------------
+1) На твоём сервере (VPS) работает программа в режиме exit — она забирает
+   запросы из твоего приватного S3-бакета, ходит в интернет и кладёт ответы
+   обратно.
+2) На твоём телефоне (Android) в Termux работает программа в режиме client —
+   она открывает локальный SOCKS5-прокси по адресу 127.0.0.1:1080.
+3) Когда Telegram, браузер или другое приложение отправляет трафик на
+   127.0.0.1:1080, client шифрует данные ключом ChaCha20-Poly1305 и загружает
+   их маленькими объектами в S3-бакет.
+4) Сервер (exit) скачивает эти объекты, расшифровывает, отправляет запрос в сеть,
+   а ответ зашифрованным кладёт обратно в бакет и удаляет прочитанные файлы.
+
+--------------------------------------------------------------------------------
+2. ЧТО ПОНАДОБИТСЯ
+--------------------------------------------------------------------------------
+1) Телефон на Android 7+ (архитектура arm64 — почти все современные смартфоны).
+2) Termux, установленный с GitHub или F-Droid (НЕ из Google Play, там старая
+   нерабочая версия!):
+   - GitHub: https://github.com/termux/termux-app/releases
+   - F-Droid: https://f-droid.org/packages/com.termux/
+3) Приложение с поддержкой SOCKS5 на телефоне:
+   - Только для Telegram: встроенные настройки прокси внутри Telegram.
+   - Для всего телефона (браузер и т.д.): NekoBox for Android или v2rayNG.
+4) Приватный S3-бакет и статические ключи (Access Key + Secret Key).
+5) Свой Linux VPS (x86_64) с доступом по SSH и выходом в интернет.
+
+Готовые бинарники (ссылки):
+- Android arm64 (телефон):
+  https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-android-arm64
+- Linux amd64 (сервер VPS):
+  https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-linux-amd64
+
+--------------------------------------------------------------------------------
+3. ШАГ 1 — СОЗДАЁМ ПРИВАТНЫЙ S3-БАКЕТ И КЛЮЧИ
+--------------------------------------------------------------------------------
+Зарегистрируйся у любого S3-провайдера, который открывается с телефона, создай
+ПРИВАТНЫЙ бакет (без публичного доступа) и выпусти статический ключ доступа
+(Access Key ID + Secret Access Key) с правами чтения, записи и удаления.
+
+Параметры endpoint и region для популярных провайдеров:
+
+  Yandex Object Storage:
+    endpoint: https://storage.yandexcloud.net
+    region:   ru-central1
+
+  Selectel S3:
+    endpoint: https://s3.storage.selcloud.ru
+    region:   ru-1
+
+  VK Cloud S3:
+    endpoint: https://hb.vkcs.cloud
+    region:   ru-msk
+
+Запомни: имя бакета (bucket), Access Key и Secret Key.
+
+--------------------------------------------------------------------------------
+4. ШАГ 2 — НАСТРАИВАЕМ СЕРВЕР (exit НА VPS)
+--------------------------------------------------------------------------------
+Подключись к своему VPS по SSH (от root или через sudo) и выполни:
+
+  mkdir -p /opt/sable-deaddrop && cd /opt/sable-deaddrop
+  curl -fL -o sable-deaddrop https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-linux-amd64
+  chmod +x sable-deaddrop
+  ./sable-deaddrop keygen
+
+Команда keygen выведет строку из 64 символов (это твой общий ключ psk_hex).
+Скопируй её — один и тот же ключ нужен и в exit.json, и в client.json.
+
+Создай конфиг /opt/sable-deaddrop/exit.json:
+
+  cat > /opt/sable-deaddrop/exit.json << 'EOF'
+  {
+    "psk_hex": "СЮДА_ВСТАВЬ_64_СИМВОЛА_ИЗ_KEYGEN",
+    "uplink": {
+      "endpoint": "https://storage.yandexcloud.net",
+      "bucket": "ИМЯ_ТВОЕГО_БАКЕТА",
+      "region": "ru-central1",
+      "access_key": "ТВОЙ_ACCESS_KEY",
+      "secret_key": "ТВОЙ_SECRET_KEY",
+      "path_style": true
+    }
+  }
+  EOF
+  chmod 600 /opt/sable-deaddrop/exit.json
+
+(Если используешь Selectel или VK Cloud — подставь свои endpoint и region.)
+
+Поставь exit в автозапуск через systemd, чтобы он работал в фоне:
+
+  cat > /etc/systemd/system/sable-deaddrop-exit.service << 'EOF'
+  [Unit]
+  Description=Sable Dead-Drop Exit Relay
+  After=network-online.target
+  Wants=network-online.target
+
+  [Service]
+  Type=simple
+  WorkingDirectory=/opt/sable-deaddrop
+  ExecStart=/opt/sable-deaddrop/sable-deaddrop exit --config /opt/sable-deaddrop/exit.json
+  Restart=always
+  RestartSec=3
+  Environment=RUST_LOG=info
+
+  [Install]
+  WantedBy=multi-user.target
+  EOF
+
+  systemctl daemon-reload
+  systemctl enable --now sable-deaddrop-exit
+  systemctl status sable-deaddrop-exit --no-pager
+
+Смотреть логи на сервере в реальном времени:
+  journalctl -u sable-deaddrop-exit -f
+
+--------------------------------------------------------------------------------
+5. ШАГ 3 — НАСТРАИВАЕМ ТЕЛЕФОН (client В TERMUX)
+--------------------------------------------------------------------------------
+Открой Termux на телефоне и выполни по очереди:
+
+  pkg update -y && pkg install -y curl
+  mkdir -p ~/sable && cd ~/sable
+  curl -fL -o sable-deaddrop https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-android-arm64
+  chmod +x sable-deaddrop
+  ./sable-deaddrop --help
+
+Создай конфиг ~/sable/client.json с ТЕМ ЖЕ ключом psk_hex и тем же бакетом:
+
+  cat > ~/sable/client.json << 'EOF'
+  {
+    "listen": "127.0.0.1:1080",
+    "psk_hex": "ТОТ_ЖЕ_64_СИМВОЛЬНЫЙ_КЛЮЧ",
+    "uplink": {
+      "endpoint": "https://storage.yandexcloud.net",
+      "bucket": "ИМЯ_ТВОЕГО_БАКЕТА",
+      "region": "ru-central1",
+      "access_key": "ТВОЙ_ACCESS_KEY",
+      "secret_key": "ТВОЙ_SECRET_KEY",
+      "path_style": true
+    }
+  }
+  EOF
+
+Запусти клиент на телефоне (termux-wake-lock не даёт Android усыпить Termux):
+
+  termux-wake-lock
+  RUST_LOG=info ./sable-deaddrop client --config ~/sable/client.json
+
+Когда в окне появятся строки:
+  Client session announced
+  SOCKS5 listener ready
+значит клиент запустился, а в логах VPS появится Discovered authenticated client session.
+
+--------------------------------------------------------------------------------
+6. ШАГ 4 — КАК НАПРАВИТЬ ТРАФИК ТЕЛЕФОНА В 127.0.0.1:1080
+--------------------------------------------------------------------------------
+БЫСТРАЯ ПРОВЕРКА ИЗ TERMUX:
+Открой вторую вкладку в Termux (свайп от левого края -> New session) и введи:
+
+  curl --socks5-hostname 127.0.0.1:1080 https://ifconfig.me
+
+Должен вернуться IP-адрес твоего VPS.
+
+ВАРИАНТ А — ТОЛЬКО ДЛЯ TELEGRAM:
+1) Telegram -> Настройки -> Данные и память -> Настройки прокси
+2) Добавить прокси -> SOCKS5
+3) Сервер: 127.0.0.1
+4) Порт: 1080
+5) Логин и пароль пустые -> Сохранить и включить.
+
+ВАРИАНТ Б — ДЛЯ ВСЕГО ТЕЛЕФОНА (NekoBox / v2rayNG):
+1) Добавь профиль вручную: тип SOCKS, адрес 127.0.0.1, порт 1080.
+2) КРИТИЧЕСКИ ВАЖНО! В настройках NekoBox / v2rayNG открой
+   "Per-App Proxy" / "Приложения в обход (Bypass)" и ОБЯЗАТЕЛЬНО добавь Termux
+   в исключения (обход)!
+   Если этого не сделать, запросы самого sable-deaddrop к S3 тоже пойдут в
+   127.0.0.1:1080, получится бесконечная петля, и интернет перестанет работать.
+3) В настройках Android -> Приложения -> Termux -> Батарея выбери
+   "Без ограничений" (Unrestricted), чтобы система не закрывала Termux в фоне.
+
+--------------------------------------------------------------------------------
+7. ОПЦИОНАЛЬНО: ДВА РАЗДЕЛЬНЫХ БАКЕТА И dns_doorbell
+--------------------------------------------------------------------------------
+Если хочешь отправлять запросы через один S3, а получать ответы через другой:
+добавь в exit.json и client.json блок "downlink": { ... } с параметрами
+второго бакета (смотри пример examples/dual-s3-split.example.json).
+
+Если хочешь убрать лишние холостые GET-запросы к S3 при простое:
+привяжи поддомен к IP своего VPS (NS-запись) и добавь блок "dns_doorbell" в
+оба конфига.
+
+--------------------------------------------------------------------------------
+8. ЧАСТЫЕ ОШИБКИ И РЕШЕНИЯ
+--------------------------------------------------------------------------------
+- S3 PUT ... returned 403:
+  Проверь access_key, secret_key, region и права ключа на чтение/запись/удаление.
+- 404 / NoSuchBucket:
+  Проверь точное имя bucket и что указано "path_style": true.
+- После включения NekoBox / v2rayNG всё висит и не грузится:
+  Забыл добавить Termux в исключения VPN (Bypass / Обход).
+- Работает пару минут и обрывается после блокировки экрана:
+  Включи termux-wake-lock и убери оптимизацию батареи для Termux в Android.
+- Долгий отклик:
+  Добавь в оба конфига блок "tuning" со значениями:
+  "tuning": { "batch_window_ms": 15, "min_poll_ms": 25, "max_poll_ms": 600 }
+================================================================================
