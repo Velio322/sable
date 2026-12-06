@@ -16,6 +16,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { getApiErrorMessage, plansApi } from '@/lib/api';
 import { PROTOCOL_COLORS, PROTOCOLS, cn, formatBytes } from '@/lib/core-utils';
 import { useUiStore } from '@/lib/store';
@@ -38,6 +39,7 @@ export function PlansPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Plan | null>(null);
+  const [confirmDeletePlan, setConfirmDeletePlan] = useState<Plan | null>(null);
 
   const [name, setName] = useState('');
   const [description, setDescription] = useState('');
@@ -317,7 +319,7 @@ export function PlansPage() {
                   <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openEdit(plan)}>
                     <Edit className="h-3.5 w-3.5" /> {isRu ? 'Изменить' : 'Edit'}
                   </Button>
-                  <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => deleteMut.mutate(plan.id)}>
+                  <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setConfirmDeletePlan(plan)}>
                     <Trash2 className="h-3.5 w-3.5 text-red-400" />
                   </Button>
                 </div>
@@ -475,6 +477,26 @@ export function PlansPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeletePlan)}
+        onOpenChange={(o) => !o && setConfirmDeletePlan(null)}
+        title={isRu ? 'Удалить тарифный план?' : 'Delete plan?'}
+        description={
+          confirmDeletePlan
+            ? isRu
+              ? `Тариф «${confirmDeletePlan.name}» будет удалён.`
+              : `Plan "${confirmDeletePlan.name}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => {
+          if (!confirmDeletePlan) return;
+          deleteMut.mutate(confirmDeletePlan.id, { onSuccess: () => setConfirmDeletePlan(null) });
+        }}
+      />
     </div>
   );
 }

@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { getApiErrorMessage, srrApi, templatesApi } from '@/lib/api';
 import { cn } from '@/lib/core-utils';
 import { useUiStore } from '@/lib/store';
@@ -43,6 +44,7 @@ export function SrrRulesPage() {
   const isRu = language === 'ru';
 
   const [modalOpen, setModalOpen] = useState(false);
+  const [confirmDeleteRule, setConfirmDeleteRule] = useState<SrrRule | null>(null);
   const [editing, setEditing] = useState<SrrRule | null>(null);
 
   const [name, setName] = useState('');
@@ -405,7 +407,7 @@ export function SrrRulesPage() {
                 <Button size="icon" variant="ghost" onClick={() => openEdit(r)}>
                   <Edit className="h-4 w-4" />
                 </Button>
-                <Button size="icon" variant="ghost" onClick={() => deleteMut.mutate(r.id)}>
+                <Button size="icon" variant="ghost" onClick={() => setConfirmDeleteRule(r)}>
                   <Trash2 className="h-4 w-4 text-red-500 dark:text-red-400" />
                 </Button>
               </div>
@@ -523,6 +525,26 @@ export function SrrRulesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteRule)}
+        onOpenChange={(o) => !o && setConfirmDeleteRule(null)}
+        title={isRu ? 'Удалить правило SRR?' : 'Delete SRR rule?'}
+        description={
+          confirmDeleteRule
+            ? isRu
+              ? `Правило «${confirmDeleteRule.name}» будет удалено.`
+              : `SRR rule "${confirmDeleteRule.name}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => {
+          if (!confirmDeleteRule) return;
+          deleteMut.mutate(confirmDeleteRule.id, { onSuccess: () => setConfirmDeleteRule(null) });
+        }}
+      />
     </div>
   );
 }

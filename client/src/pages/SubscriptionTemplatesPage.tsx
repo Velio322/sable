@@ -17,6 +17,7 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Switch } from '@/components/ui/switch';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { JsonEditor } from '@/components/JsonEditor';
 import { getApiErrorMessage, templatesApi } from '@/lib/api';
 import { cn } from '@/lib/core-utils';
@@ -42,6 +43,7 @@ export function SubscriptionTemplatesPage() {
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<SubscriptionTemplate | null>(null);
+  const [confirmDeleteTpl, setConfirmDeleteTpl] = useState<SubscriptionTemplate | null>(null);
 
   const [name, setName] = useState('');
   const [templateType, setTemplateType] = useState<SubTemplateType>('MIHOMO');
@@ -226,7 +228,7 @@ export function SubscriptionTemplatesPage() {
                 <Button size="sm" variant="outline" className="h-7 text-xs" onClick={() => openEdit(tmpl)}>
                   <Edit className="h-3.5 w-3.5" /> {isRu ? 'Изменить' : 'Edit'}
                 </Button>
-                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => deleteMut.mutate(tmpl.id)}>
+                <Button size="sm" variant="ghost" className="h-7 px-2" onClick={() => setConfirmDeleteTpl(tmpl)}>
                   <Trash2 className="h-3.5 w-3.5 text-red-400" />
                 </Button>
               </div>
@@ -320,6 +322,26 @@ export function SubscriptionTemplatesPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteTpl)}
+        onOpenChange={(o) => !o && setConfirmDeleteTpl(null)}
+        title={isRu ? 'Удалить шаблон подписки?' : 'Delete subscription template?'}
+        description={
+          confirmDeleteTpl
+            ? isRu
+              ? `Шаблон «${confirmDeleteTpl.name}» будет удалён.`
+              : `Template "${confirmDeleteTpl.name}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => {
+          if (!confirmDeleteTpl) return;
+          deleteMut.mutate(confirmDeleteTpl.id, { onSuccess: () => setConfirmDeleteTpl(null) });
+        }}
+      />
     </div>
   );
 }

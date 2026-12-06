@@ -1,3 +1,4 @@
+use crate::auth::crypto::{open_if_encrypted, AAD_WEBHOOK_SECRET};
 use crate::state::AppState;
 use hmac::{Hmac, Mac};
 use serde_json::{json, Value};
@@ -134,7 +135,8 @@ pub async fn deliver_single(
         .ok_or_else(|| crate::error::AppError::not_found("Webhook not found"))?;
     let id: String = row.try_get("id")?;
     let url: String = row.try_get("url")?;
-    let secret: String = row.try_get("secret")?;
+    let raw_secret: String = row.try_get("secret")?;
+    let secret = open_if_encrypted(state.encryption_key(), &raw_secret, AAD_WEBHOOK_SECRET)?;
 
     let timestamp = crate::db::ts::format_iso(&crate::db::now());
     let envelope = json!({
@@ -173,16 +175,30 @@ pub async fn dispatch(state: &AppState, scope: &str, event: &str, data: Value) {
     for row in rows {
         let id: String = row.try_get("id").unwrap_or_default();
         let url: String = row.try_get("url").unwrap_or_default();
-        let secret: String = row.try_get("secret").unwrap_or_default();
+        let raw_secret: String = row.try_get("secret").unwrap_or_default();
+        let secret = open_if_encrypted(state.encryption_key(), &raw_secret, AAD_WEBHOOK_SECRET)
+            .unwrap_or(raw_secret);
         let scopes: Vec<String> = row.try_get("scopes").unwrap_or_default();
         let events: Vec<String> = row.try_get("events").unwrap_or_default();
 
-        let scope_ok = scopes.is_empty() || scopes.iter().any(|s| s == "*" || s == scope);
+        let scope_ok = scopes.is_empty()
+            || scopes
+                .iter()
+                .any(|s| s == "*" || normalize_scope(s) == scope);
         let event_ok = events.is_empty() || events.iter().any(|e| e == "*" || e == event);
         if !scope_ok || !event_ok {
             continue;
         }
 
         let _ = deliver_row(state, &id, &url, &secret, event, &timestamp, body_bytes.clone()).await;
+    }
+}
+
+fn normalize_scope(s: &str) -> &str {
+    match s {
+        "user" | "users" => "clients",
+        "node" => "nodes",
+        "service" => "system",
+        other => other,
     }
 }

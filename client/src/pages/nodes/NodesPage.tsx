@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import {
   Dialog,
   DialogContent,
@@ -332,6 +333,8 @@ export function NodesPage() {
       }),
   });
 
+  const [confirmDeleteNode, setConfirmDeleteNode] = useState<{ id: string; name: string } | null>(null);
+
   const actionMut = useMutation({
     mutationFn: async ({ id, action }: { id: string; action: 'check' | 'push' | 'restart' | 'delete' }) => {
       if (action === 'check') return nodesApi.check(id);
@@ -341,6 +344,7 @@ export function NodesPage() {
     },
     onMutate: (vars) => setBusyAction({ id: vars.id, action: vars.action }),
     onSuccess: (res, vars) => {
+      if (vars.action === 'delete') setConfirmDeleteNode(null);
       qc.invalidateQueries({ queryKey: ['nodes'] });
       const ok =
         vars.action === 'delete'
@@ -668,7 +672,13 @@ export function NodesPage() {
               node={n}
               isRu={isRu}
               busyAction={busyAction?.id === n.id ? busyAction.action : null}
-              onAction={(id, action) => actionMut.mutate({ id, action })}
+              onAction={(id, action) => {
+                if (action === 'delete') {
+                  setConfirmDeleteNode({ id, name: n.name });
+                } else {
+                  actionMut.mutate({ id, action });
+                }
+              }}
               onEdit={openEdit}
               onOpenInstall={openInstallCmd}
               onOpenLogs={setLogsNode}
@@ -854,7 +864,7 @@ export function NodesPage() {
                               </DropdownMenuItem>
                               <DropdownMenuSeparator />
                               <DropdownMenuItem
-                                onClick={() => actionMut.mutate({ id: n.id, action: 'delete' })}
+                                onClick={() => setConfirmDeleteNode({ id: n.id, name: n.name })}
                                 className="text-red-500 dark:text-red-400 focus:text-red-500 dark:focus:text-red-400"
                               >
                                 <Trash2 className="h-3.5 w-3.5" />
@@ -1014,6 +1024,25 @@ export function NodesPage() {
           </SheetBody>
         </SheetContent>
       </Sheet>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteNode)}
+        onOpenChange={(o) => !o && setConfirmDeleteNode(null)}
+        title={isRu ? 'Удалить ноду?' : 'Delete node?'}
+        description={
+          confirmDeleteNode
+            ? isRu
+              ? `Нода «${confirmDeleteNode.name}» и все её протоколы будут удалены.`
+              : `Node "${confirmDeleteNode.name}" and its inbounds will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={actionMut.isPending && busyAction?.action === 'delete'}
+        onConfirm={() =>
+          confirmDeleteNode && actionMut.mutate({ id: confirmDeleteNode.id, action: 'delete' })
+        }
+      />
     </div>
   );
 }

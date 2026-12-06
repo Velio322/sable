@@ -34,6 +34,7 @@ import {
   StatusFilterPills,
   ViewModeToggle,
 } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { InboundBladeCard } from '@/components/inbounds/InboundBladeCard';
 import { extractProtocolCardMeta } from '@/components/inbounds/protocolCardMeta';
 
@@ -146,9 +147,12 @@ export function InboundsPage() {
       }),
   });
 
+  const [confirmDeleteInbound, setConfirmDeleteInbound] = useState<{ id: string; tag: string } | null>(null);
+
   const deleteMut = useMutation({
     mutationFn: (id: string) => inboundsApi.delete(id),
     onSuccess: () => {
+      setConfirmDeleteInbound(null);
       qc.invalidateQueries({ queryKey: ['inbounds'] });
       toast({ title: isRu ? 'Протокол удалён' : 'Inbound deleted', variant: 'success' });
     },
@@ -409,7 +413,7 @@ export function InboundsPage() {
                 setModalOpen(true);
               }}
               onToggle={(id) => toggleMut.mutate(id)}
-              onDelete={(id) => deleteMut.mutate(id)}
+              onDelete={(id) => setConfirmDeleteInbound({ id, tag: ib.tag })}
               onProbe={(id) => probeMut.mutate(id)}
               onDismissProbe={(id) =>
                 setProbeResults((prev) => {
@@ -571,7 +575,7 @@ export function InboundsPage() {
                                 </DropdownMenuItem>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
-                                  onClick={() => deleteMut.mutate(ib.id)}
+                                  onClick={() => setConfirmDeleteInbound({ id: ib.id, tag: ib.tag })}
                                   className="text-red-500 dark:text-red-400 focus:text-red-500 dark:focus:text-red-400"
                                 >
                                   <Trash2 className="h-3.5 w-3.5" />
@@ -618,6 +622,22 @@ export function InboundsPage() {
           />
         </Suspense>
       )}
+      <ConfirmDialog
+        open={Boolean(confirmDeleteInbound)}
+        onOpenChange={(o) => !o && setConfirmDeleteInbound(null)}
+        title={isRu ? 'Удалить инбаунд?' : 'Delete inbound?'}
+        description={
+          confirmDeleteInbound
+            ? isRu
+              ? `Протокол «${confirmDeleteInbound.tag}» будет удалён с ноды.`
+              : `Inbound "${confirmDeleteInbound.tag}" will be permanently removed.`
+            : undefined
+        }
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={deleteMut.isPending}
+        onConfirm={() => confirmDeleteInbound && deleteMut.mutate(confirmDeleteInbound.id)}
+      />
     </div>
   );
 }

@@ -249,6 +249,16 @@ async fn run_pg_dump(state: &AppState) -> AppResult<(PathBuf, u64)> {
         }
     };
 
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = tokio::fs::set_permissions(
+            &final_path,
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .await;
+    }
+
     let meta = tokio::fs::metadata(&final_path)
         .await
         .map_err(|e| AppError::internal(format!("stat backup failed: {e}")))?;
@@ -276,18 +286,28 @@ async fn upload_backup_telegram(state: &AppState, path: &Path, size_bytes: u64) 
         .filter(|s| !s.is_empty())
         .ok_or_else(|| "BACKUP_TELEGRAM_CHAT_ID is not configured".to_string())?;
 
-    let bytes = tokio::fs::read(path)
+    let raw_bytes = tokio::fs::read(path)
         .await
         .map_err(|e| format!("failed to read backup file: {e}"))?;
-    let filename = path
+    let base_filename = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("backup.sql.gz")
         .to_string();
+    let (bytes, filename, mime) = if let Some(enc_key) = state.encryption_key() {
+        let env = crate::auth::crypto::encrypt_bytes_envelope(
+            enc_key,
+            &raw_bytes,
+            b"proxpanel:backup:v1",
+        )?;
+        (env, format!("{base_filename}.enc"), "application/octet-stream")
+    } else {
+        (raw_bytes, base_filename, "application/gzip")
+    };
 
     let file_part = reqwest::multipart::Part::bytes(bytes)
         .file_name(filename.clone())
-        .mime_str("application/gzip")
+        .mime_str(mime)
         .map_err(|e| format!("invalid mime: {e}"))?;
     let form = reqwest::multipart::Form::new()
         .text("chat_id", chat_id.to_string())
@@ -399,11 +419,24 @@ async fn upload_backup_s3(state: &AppState, path: &Path) -> Result<(), String> {
         .filter(|s| !s.is_empty())
         .unwrap_or("us-east-1");
 
-    let filename = path
+    let base_filename = path
         .file_name()
         .and_then(|n| n.to_str())
         .unwrap_or("backup.sql.gz");
-    let object_key = format!("mypanel3-backups/{filename}");
+    let raw_bytes = tokio::fs::read(path)
+        .await
+        .map_err(|e| format!("failed to read backup file: {e}"))?;
+    let (bytes, effective_name, content_type) = if let Some(enc_key) = state.encryption_key() {
+        let env = crate::auth::crypto::encrypt_bytes_envelope(
+            enc_key,
+            &raw_bytes,
+            b"proxpanel:backup:v1",
+        )?;
+        (env, format!("{base_filename}.enc"), "application/octet-stream")
+    } else {
+        (raw_bytes, base_filename.to_string(), "application/gzip")
+    };
+    let object_key = format!("mypanel3-backups/{effective_name}");
 
     let target_url = if let Some(ep) = state
         .cfg
@@ -427,9 +460,6 @@ async fn upload_backup_s3(state: &AppState, path: &Path) -> Result<(), String> {
     };
     let canonical_uri = parsed.path().to_string();
 
-    let bytes = tokio::fs::read(path)
-        .await
-        .map_err(|e| format!("failed to read backup file: {e}"))?;
     let payload_sha = sha256_hex_bytes(&bytes);
     let amz_date = chrono::Utc::now().format("%Y%m%dT%H%M%SZ").to_string();
     let auth = build_s3_put_authorization(
@@ -450,7 +480,7 @@ async fn upload_backup_s3(state: &AppState, path: &Path) -> Result<(), String> {
         .header("x-amz-date", amz_date)
         .header("x-amz-content-sha256", payload_sha)
         .header("authorization", auth)
-        .header("content-type", "application/gzip")
+        .header("content-type", content_type)
         .body(bytes)
         .send()
         .await
@@ -476,10 +506,20 @@ async fn prune_old_backups(state: &AppState) -> AppResult<()> {
     .fetch_all(&state.db)
     .await?;
 
+    let canon_dir = tokio::fs::canonicalize(&state.cfg.backup_dir)
+        .await
+        .unwrap_or_else(|_| state.cfg.backup_dir.clone());
     for row in rows {
         let id: String = row.try_get("id")?;
         if let Ok(Some(fp)) = row.try_get::<Option<String>, _>("filePath") {
-            let _ = tokio::fs::remove_file(&fp).await;
+            let candidate = Path::new(&fp);
+            let within_backup_dir = tokio::fs::canonicalize(candidate)
+                .await
+                .map(|c| c.starts_with(&canon_dir))
+                .unwrap_or_else(|_| candidate.starts_with(&state.cfg.backup_dir));
+            if within_backup_dir {
+                let _ = tokio::fs::remove_file(candidate).await;
+            }
         }
         let _ = sqlx::query(r#"DELETE FROM "BackupLog" WHERE id = $1"#)
             .bind(id)

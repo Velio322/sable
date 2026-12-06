@@ -10,6 +10,8 @@ use subtle::ConstantTimeEq;
 
 pub const AAD_PROTOCOL_CREDENTIAL: &str = "proxpanel:protocol-credential:v1";
 pub const AAD_CONFIG_TRANSFER_V2: &str = "proxpanel:config-transfer:v2";
+pub const AAD_WEBHOOK_SECRET: &str = "proxpanel:webhook-secret:v1";
+pub const AAD_SYSTEM_SETTING: &str = "proxpanel:system-setting:v1";
 
 pub const MAX_PROTOCOL_CREDENTIAL_LEN: usize = 4096;
 pub const MAX_TRANSFER_SECRET_LEN: usize = 1024 * 1024;
@@ -217,4 +219,132 @@ pub fn generate_user_password(len: usize) -> String {
             ALPHABET[idx] as char
         })
         .collect()
+}
+
+/// Encrypts `plain` with AES-256-GCM if a key is available and `plain` is not already `v1.` sealed.
+pub fn seal_if_key(key: Option<&[u8; 32]>, plain: &str, aad: &str) -> AppResult<String> {
+    if plain.is_empty() || plain.starts_with("v1.") {
+        return Ok(plain.to_string());
+    }
+    match key {
+        Some(_) => encrypt_str(key, plain, aad),
+        None => Ok(plain.to_string()),
+    }
+}
+
+/// Decrypts `stored` if it starts with `v1.`; otherwise returns legacy plaintext unchanged.
+pub fn open_if_encrypted(key: Option<&[u8; 32]>, stored: &str, aad: &str) -> AppResult<String> {
+    if stored.starts_with("v1.") {
+        decrypt_str(key, stored, aad)
+    } else {
+        Ok(stored.to_string())
+    }
+}
+
+/// Loads a persistent 32-byte key from `{data_dir}/encryption.key` (hex), creating it (`0o600`)
+/// if absent so secrets at rest stay encrypted even when `ENCRYPTION_KEY` is omitted from env.
+pub fn load_or_generate_encryption_key(data_dir: &std::path::Path) -> anyhow::Result<[u8; 32]> {
+    let key_path = data_dir.join("encryption.key");
+    if let Ok(raw) = std::fs::read_to_string(&key_path) {
+        if let Ok(parsed) = parse_encryption_key(raw.trim()) {
+            return Ok(parsed);
+        }
+    }
+
+    std::fs::create_dir_all(data_dir)?;
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    let hex_key = hex::encode(key);
+    let tmp = data_dir.join(format!(".encryption.key.{}.tmp", std::process::id()));
+    std::fs::write(&tmp, format!("{hex_key}\n"))?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    }
+    std::fs::rename(&tmp, &key_path)?;
+    Ok(key)
+}
+
+const BACKUP_ENVELOPE_MAGIC: &[u8; 5] = b"SBLB\x01";
+
+/// Encrypts raw archive bytes into `SBLB\x01 || nonce(12) || AES-256-GCM(ct+tag)`.
+pub fn encrypt_bytes_envelope(
+    key: &[u8; 32],
+    plaintext: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, String> {
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher init: {e}"))?;
+    let mut iv = [0u8; 12];
+    OsRng.fill_bytes(&mut iv);
+    let ct = cipher
+        .encrypt(
+            Nonce::from_slice(&iv),
+            Payload {
+                msg: plaintext,
+                aad,
+            },
+        )
+        .map_err(|e| format!("encrypt failed: {e}"))?;
+    let mut out = Vec::with_capacity(BACKUP_ENVELOPE_MAGIC.len() + 12 + ct.len());
+    out.extend_from_slice(BACKUP_ENVELOPE_MAGIC);
+    out.extend_from_slice(&iv);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// Decrypts an envelope produced by `encrypt_bytes_envelope`.
+pub fn decrypt_bytes_envelope(
+    key: &[u8; 32],
+    envelope: &[u8],
+    aad: &[u8],
+) -> Result<Vec<u8>, String> {
+    let hdr_len = BACKUP_ENVELOPE_MAGIC.len() + 12;
+    if envelope.len() < hdr_len + 16 || &envelope[..5] != BACKUP_ENVELOPE_MAGIC {
+        return Err("invalid encrypted backup envelope".to_string());
+    }
+    let iv = &envelope[5..17];
+    let ct = &envelope[17..];
+    let cipher = Aes256Gcm::new_from_slice(key).map_err(|e| format!("cipher init: {e}"))?;
+    cipher
+        .decrypt(Nonce::from_slice(iv), Payload { msg: ct, aad })
+        .map_err(|_| "backup decryption authentication failed".to_string())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn seal_open_and_backup_envelope_roundtrip() {
+        let key = [0x42u8; 32];
+        let sealed = seal_if_key(Some(&key), "bot-token-123", AAD_SYSTEM_SETTING).unwrap();
+        assert!(sealed.starts_with("v1."));
+        assert_ne!(sealed, "bot-token-123");
+        // Sealing an already sealed value is idempotent
+        assert_eq!(
+            seal_if_key(Some(&key), &sealed, AAD_SYSTEM_SETTING).unwrap(),
+            sealed
+        );
+        assert_eq!(
+            open_if_encrypted(Some(&key), &sealed, AAD_SYSTEM_SETTING).unwrap(),
+            "bot-token-123"
+        );
+        // Legacy plaintext passes through open_if_encrypted
+        assert_eq!(
+            open_if_encrypted(Some(&key), "legacy-plain", AAD_SYSTEM_SETTING).unwrap(),
+            "legacy-plain"
+        );
+        // Wrong AAD fails
+        assert!(open_if_encrypted(Some(&key), &sealed, AAD_WEBHOOK_SECRET).is_err());
+
+        let archive = b"sql-backup-archive-bytes";
+        let env = encrypt_bytes_envelope(&key, archive, b"proxpanel:backup:v1").unwrap();
+        assert!(env.starts_with(BACKUP_ENVELOPE_MAGIC));
+        assert_eq!(
+            decrypt_bytes_envelope(&key, &env, b"proxpanel:backup:v1").unwrap(),
+            archive
+        );
+        assert!(decrypt_bytes_envelope(&key, &env, b"wrong-aad").is_err());
+    }
 }

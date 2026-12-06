@@ -221,6 +221,10 @@ impl Config {
             validate_production_secrets(&jwt_secret)?;
         }
         let encryption_key = env_opt("ENCRYPTION_KEY");
+        if let Some(ref raw_ek) = encryption_key {
+            crate::auth::crypto::parse_encryption_key(raw_ek)
+                .map_err(|_| anyhow!("ENCRYPTION_KEY must be 32 bytes encoded as hex or base64"))?;
+        }
         let trust_proxy = parse_bool("TRUST_PROXY", false);
         let rate_limit_window_ms = parse_num("RATE_LIMIT_WINDOW", 900_000u64)?;
         let rate_limit_max = parse_num("RATE_LIMIT_MAX", 200u32)?;

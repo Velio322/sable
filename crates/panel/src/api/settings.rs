@@ -1,5 +1,6 @@
 use crate::api::common::{ok, valid_id, AppJson};
 use crate::audit::{self, AuditEntry};
+use crate::auth::crypto::{seal_if_key, AAD_SYSTEM_SETTING};
 use crate::auth::extract::AuthUser;
 use crate::error::{AppError, AppResult};
 use crate::net::{user_agent, ClientIp};
@@ -126,6 +127,16 @@ async fn upsert_one(
     if is_secret_setting_key(&key) && body.value.as_str() == Some(SECRET_MASK) {
         return Ok(Json(json!({ "key": key, "value": SECRET_MASK })));
     }
+    let stored_value = if is_secret_setting_key(&key) {
+        match &body.value {
+            Value::String(s) if !s.trim().is_empty() => {
+                Value::String(seal_if_key(state.encryption_key(), s, AAD_SYSTEM_SETTING)?)
+            }
+            other => other.clone(),
+        }
+    } else {
+        body.value.clone()
+    };
     let now = crate::db::now();
     sqlx::query(
         r#"INSERT INTO "SystemSetting" (id, key, value, description, "updatedAt")
@@ -134,7 +145,7 @@ async fn upsert_one(
     )
     .bind(crate::db::new_id())
     .bind(&key)
-    .bind(&body.value)
+    .bind(&stored_value)
     .bind(&body.description)
     .bind(now)
     .execute(&state.db)
@@ -198,6 +209,16 @@ async fn batch_update(
         if is_secret_setting_key(&k) && v.as_str() == Some(SECRET_MASK) {
             continue;
         }
+        let stored_v = if is_secret_setting_key(&k) {
+            match v {
+                Value::String(ref s) if !s.trim().is_empty() => {
+                    Value::String(seal_if_key(state.encryption_key(), s, AAD_SYSTEM_SETTING)?)
+                }
+                other => other,
+            }
+        } else {
+            v
+        };
         sqlx::query(
             r#"INSERT INTO "SystemSetting" (id, key, value, "updatedAt")
                VALUES ($1, $2, $3, $4)
@@ -205,7 +226,7 @@ async fn batch_update(
         )
         .bind(crate::db::new_id())
         .bind(&k)
-        .bind(&v)
+        .bind(&stored_v)
         .bind(now)
         .execute(&mut *tx)
         .await?;

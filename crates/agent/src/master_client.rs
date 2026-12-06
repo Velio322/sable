@@ -38,6 +38,7 @@ const INITIAL_REGISTER_ATTEMPTS: usize = 3;
 const INITIAL_REGISTER_DELAY: Duration = Duration::from_secs(2);
 const STATUS_INTERVAL: Duration = Duration::from_secs(30);
 const TRAFFIC_INTERVAL: Duration = Duration::from_secs(60);
+const SESSIONS_INTERVAL: Duration = Duration::from_secs(15);
 /// Max stale (unacked) batches re-sent per traffic tick, and on reconnect.
 const REPLAY_PER_TICK: usize = 50;
 
@@ -284,6 +285,8 @@ async fn connect_and_serve(
     status_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     let mut traffic_tick = tokio::time::interval(TRAFFIC_INTERVAL);
     traffic_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+    let mut sessions_tick = tokio::time::interval(SESSIONS_INTERVAL);
+    sessions_tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
 
     let mut last_seen = tokio::time::Instant::now();
 
@@ -308,6 +311,19 @@ async fn connect_and_serve(
                 match status_snapshot(pm).await {
                     Ok(status) => send_envelope(&mut write, &Envelope::StatusReport(status)).await?,
                     Err(err) => tracing::warn!(error = %err, "skipping status report"),
+                }
+            }
+            _ = sessions_tick.tick() => {
+                match tokio::time::timeout(SNAPSHOT_TIMEOUT, async {
+                    let mut guard = pm.lock().await;
+                    guard.get_sessions().await
+                })
+                .await
+                {
+                    Ok(sessions) => {
+                        send_envelope(&mut write, &Envelope::SessionsList(SessionsList { sessions })).await?;
+                    }
+                    Err(_) => tracing::warn!("sessions snapshot timed out; skipping tick"),
                 }
             }
             _ = traffic_tick.tick() => {

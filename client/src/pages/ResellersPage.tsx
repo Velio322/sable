@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { MeterBar } from '@/components/nodes/NodeTelemetryPrimitives';
 import { getApiErrorMessage, resellersApi } from '@/lib/api';
 import { formatBytes, formatDate } from '@/lib/core-utils';
@@ -31,6 +32,7 @@ export function ResellersPage() {
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<Reseller | null>(null);
   const [statsReseller, setStatsReseller] = useState<Reseller | null>(null);
+  const [confirmDeleteReseller, setConfirmDeleteReseller] = useState<Reseller | null>(null);
 
   const [name, setName] = useState('');
   const [contactEmail, setContactEmail] = useState('');
@@ -261,7 +263,7 @@ export function ResellersPage() {
                             <Button size="icon" variant="ghost" onClick={() => openEdit(r)}>
                               <Edit className="h-4 w-4" />
                             </Button>
-                            <Button size="icon" variant="ghost" onClick={() => deleteMut.mutate(r.id)}>
+                            <Button size="icon" variant="ghost" onClick={() => setConfirmDeleteReseller(r)}>
                               <Trash2 className="h-4 w-4 text-red-400" />
                             </Button>
                           </div>
@@ -370,6 +372,28 @@ export function ResellersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteReseller)}
+        onOpenChange={(o) => !o && setConfirmDeleteReseller(null)}
+        title={isRu ? 'Удалить реселлера?' : 'Delete reseller?'}
+        description={
+          confirmDeleteReseller
+            ? isRu
+              ? `Реселлер «${confirmDeleteReseller.name}» будет удалён без возможности восстановления.`
+              : `Reseller "${confirmDeleteReseller.name}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => {
+          if (!confirmDeleteReseller) return;
+          deleteMut.mutate(confirmDeleteReseller.id, {
+            onSuccess: () => setConfirmDeleteReseller(null),
+          });
+        }}
+      />
     </div>
   );
 }

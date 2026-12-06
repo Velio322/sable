@@ -20,6 +20,7 @@ import { Switch } from '@/components/ui/switch';
 import { Textarea } from '@/components/ui/textarea';
 import { Checkbox } from '@/components/ui/checkbox';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { validateFinalMaskJson } from '@/components/inbounds/TabSecurity';
 import { getApiErrorMessage, hostsApi, inboundsApi } from '@/lib/api';
 import { useUiStore } from '@/lib/store';
@@ -35,6 +36,8 @@ export function HostsPage() {
   const [inboundFilter, setInboundFilter] = useState(() => searchParams.get('inboundId') || 'all');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<HostOverride | null>(null);
+  const [confirmDeleteHost, setConfirmDeleteHost] = useState<HostOverride | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
 
   const [inboundId, setInboundId] = useState('');
   const [remark, setRemark] = useState('');
@@ -293,6 +296,7 @@ export function HostsPage() {
     mutationFn: (action: 'enable' | 'disable' | 'delete') =>
       hostsApi.bulk({ action, hostIds: selectedHostIds }),
     onSuccess: (res, action) => {
+      if (action === 'delete') setConfirmBulkDelete(false);
       qc.invalidateQueries({ queryKey: ['hosts'] });
       setSelectedHostIds([]);
       toast({
@@ -322,6 +326,7 @@ export function HostsPage() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => hostsApi.delete(id),
     onSuccess: () => {
+      setConfirmDeleteHost(null);
       qc.invalidateQueries({ queryKey: ['hosts'] });
       toast({ title: isRu ? 'Хост удалён' : 'Host deleted', variant: 'success' });
     },
@@ -428,7 +433,7 @@ export function HostsPage() {
                   size="sm"
                   variant="destructive"
                   disabled={bulkMut.isPending}
-                  onClick={() => bulkMut.mutate('delete')}
+                  onClick={() => setConfirmBulkDelete(true)}
                 >
                   {isRu ? 'Удалить' : 'Delete'}
                 </Button>
@@ -546,7 +551,7 @@ export function HostsPage() {
                           <Button size="icon" variant="ghost" onClick={() => openEdit(h)}>
                             <Edit className="h-4 w-4" />
                           </Button>
-                          <Button size="icon" variant="ghost" onClick={() => deleteMut.mutate(h.id)}>
+                          <Button size="icon" variant="ghost" onClick={() => setConfirmDeleteHost(h)}>
                             <Trash2 className="h-4 w-4 text-red-400" />
                           </Button>
                         </div>
@@ -865,6 +870,37 @@ export function HostsPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteHost)}
+        onOpenChange={(o) => !o && setConfirmDeleteHost(null)}
+        title={isRu ? 'Удалить хост?' : 'Delete host override?'}
+        description={
+          confirmDeleteHost
+            ? isRu
+              ? `Переопределение «${confirmDeleteHost.remark}» будет удалено.`
+              : `Host override "${confirmDeleteHost.remark}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => confirmDeleteHost && deleteMut.mutate(confirmDeleteHost.id)}
+      />
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        onOpenChange={setConfirmBulkDelete}
+        title={isRu ? 'Удалить выбранные хосты?' : 'Delete selected hosts?'}
+        description={
+          isRu
+            ? `Будет удалено хостов: ${selectedHostIds.length}.`
+            : `This will permanently delete ${selectedHostIds.length} selected host(s).`
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={bulkMut.isPending}
+        onConfirm={() => bulkMut.mutate('delete')}
+      />
     </div>
   );
 }

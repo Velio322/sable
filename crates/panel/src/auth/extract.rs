@@ -60,18 +60,19 @@ impl AuthUser {
         }
     }
 
-    /// Returns `Some(reseller_id)` when caller is a `RESELLER` (failing with 403 if no tenant is assigned),
-    /// or `None` for non-reseller roles.
+    /// Returns `Some(reseller_id)` when caller is `RESELLER` or `OPERATOR` (failing with 403
+    /// if no tenant is assigned), or `None` for `SUPER_ADMIN` and `ADMIN`.
     pub fn tenant_scope(&self) -> AppResult<Option<String>> {
-        if self.role == UserRole::Reseller {
-            let rid = self
-                .reseller_id
-                .as_deref()
-                .filter(|s| !s.is_empty())
-                .ok_or_else(|| AppError::forbidden("Reseller account has no tenant assigned"))?;
-            Ok(Some(rid.to_string()))
-        } else {
-            Ok(None)
+        match self.role {
+            UserRole::SuperAdmin | UserRole::Admin => Ok(None),
+            UserRole::Reseller | UserRole::Operator => {
+                let rid = self
+                    .reseller_id
+                    .as_deref()
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| AppError::forbidden("Account has no tenant assigned"))?;
+                Ok(Some(rid.to_string()))
+            }
         }
     }
 }
@@ -310,7 +311,7 @@ impl FromRequestParts<AppState> for AuthUser {
 
 #[cfg(test)]
 mod tests {
-    use super::check_api_key_permissions;
+    use super::{check_api_key_permissions, AuthUser, UserRole};
     use axum::extract::OriginalUri;
     use axum::http::Method;
     use axum::routing::get;
@@ -386,5 +387,36 @@ mod tests {
             .await
             .unwrap();
         assert_eq!(res_one.status(), axum::http::StatusCode::OK);
+    }
+
+    #[test]
+    fn tenant_scope_isolates_reseller_and_operator() {
+        let make_user = |role: UserRole, reseller_id: Option<&str>| AuthUser {
+            id: "u1".into(),
+            username: "u1".into(),
+            role,
+            reseller_id: reseller_id.map(ToString::to_string),
+            token: String::new(),
+            is_api_key: false,
+            permissions: vec![],
+            from_cookie: true,
+        };
+
+        assert_eq!(make_user(UserRole::SuperAdmin, None).tenant_scope().unwrap(), None);
+        assert_eq!(make_user(UserRole::Admin, None).tenant_scope().unwrap(), None);
+
+        assert!(make_user(UserRole::Reseller, None).tenant_scope().is_err());
+        assert!(make_user(UserRole::Reseller, Some("")).tenant_scope().is_err());
+        assert_eq!(
+            make_user(UserRole::Reseller, Some("r1")).tenant_scope().unwrap(),
+            Some("r1".to_string())
+        );
+
+        assert!(make_user(UserRole::Operator, None).tenant_scope().is_err());
+        assert!(make_user(UserRole::Operator, Some("")).tenant_scope().is_err());
+        assert_eq!(
+            make_user(UserRole::Operator, Some("r2")).tenant_scope().unwrap(),
+            Some("r2".to_string())
+        );
     }
 }

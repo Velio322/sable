@@ -10,6 +10,39 @@ use tokio::fs;
 
 const CACHE_TTL: Duration = Duration::from_secs(24 * 60 * 60);
 const MAX_SRS_BYTES: usize = 20 * 1024 * 1024;
+const MAX_SRS_CACHE_DIR_BYTES: u64 = 128 * 1024 * 1024;
+
+async fn enforce_srs_cache_cap(dir: &std::path::Path) {
+    let Ok(mut rd) = fs::read_dir(dir).await else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, SystemTime)> = Vec::new();
+    let mut total: u64 = 0;
+    while let Ok(Some(entry)) = rd.next_entry().await {
+        let path = entry.path();
+        if path.extension().and_then(|e| e.to_str()) != Some("srs") {
+            continue;
+        }
+        if let Ok(meta) = entry.metadata().await {
+            let len = meta.len();
+            let modified = meta.modified().unwrap_or(SystemTime::UNIX_EPOCH);
+            total = total.saturating_add(len);
+            entries.push((path, len, modified));
+        }
+    }
+    if total <= MAX_SRS_CACHE_DIR_BYTES {
+        return;
+    }
+    entries.sort_by_key(|(_, _, mtime)| *mtime);
+    for (path, len, _) in entries {
+        if total <= MAX_SRS_CACHE_DIR_BYTES {
+            break;
+        }
+        if fs::remove_file(&path).await.is_ok() {
+            total = total.saturating_sub(len);
+        }
+    }
+}
 
 /// Validates an `.srs` filename and resolves its upstream GitHub raw URL.
 pub fn resolve_upstream_srs_url(filename: &str) -> Option<String> {
@@ -93,12 +126,27 @@ pub async fn get_rule_set(
         .send()
         .await
     {
-        Ok(resp) if resp.status().is_success() => {
-            let bytes = resp
-                .bytes()
+        Ok(mut resp) if resp.status().is_success() => {
+            if resp.content_length().is_some_and(|len| len > MAX_SRS_BYTES as u64) {
+                if let Some(stale) = stale_bytes {
+                    return Ok(srs_response(stale, "STALE"));
+                }
+                return Err(AppError::service_unavailable("Upstream rule-set payload invalid"));
+            }
+            let mut bytes = Vec::new();
+            let mut exceeded = false;
+            while let Some(chunk) = resp
+                .chunk()
                 .await
-                .map_err(|e| AppError::service_unavailable(format!("Failed reading rule-set: {e}")))?;
-            if bytes.is_empty() || bytes.len() > MAX_SRS_BYTES {
+                .map_err(|e| AppError::service_unavailable(format!("Failed reading rule-set: {e}")))?
+            {
+                if bytes.len().saturating_add(chunk.len()) > MAX_SRS_BYTES {
+                    exceeded = true;
+                    break;
+                }
+                bytes.extend_from_slice(&chunk);
+            }
+            if exceeded || bytes.is_empty() {
                 if let Some(stale) = stale_bytes {
                     return Ok(srs_response(stale, "STALE"));
                 }
@@ -108,9 +156,10 @@ pub async fn get_rule_set(
                 let tmp = dir.join(format!(".{filename}.{}.tmp", std::process::id()));
                 if fs::write(&tmp, &bytes).await.is_ok() {
                     let _ = fs::rename(&tmp, &path).await;
+                    enforce_srs_cache_cap(&dir).await;
                 }
             }
-            Ok(srs_response(bytes.to_vec(), "MISS"))
+            Ok(srs_response(bytes, "MISS"))
         }
         Ok(resp) => {
             if let Some(stale) = stale_bytes {

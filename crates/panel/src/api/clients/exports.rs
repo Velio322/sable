@@ -122,6 +122,7 @@ pub(super) async fn export_openclash(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
     let (_username, nodes) = collect_client_openwrt_nodes(&state, &id).await?;
@@ -148,6 +149,7 @@ pub(super) async fn export_passwall(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
     let (_username, nodes) = collect_client_openwrt_nodes(&state, &id).await?;
@@ -167,6 +169,7 @@ pub(super) async fn export_uci(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
     let (_username, nodes) = collect_client_openwrt_nodes(&state, &id).await?;
@@ -187,6 +190,7 @@ pub(super) async fn export_singbox(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
     let c_row = sqlx::query(r#"SELECT uuid, protocols FROM "Client" WHERE id = $1"#)
@@ -219,6 +223,7 @@ pub(super) async fn get_links(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
 
@@ -263,6 +268,7 @@ pub(super) async fn export_ssr(
     user: AuthUser,
     Path(id): Path<String>,
 ) -> AppResult<Response> {
+    user.require_reseller()?;
     valid_id(&id)?;
     ensure_client_access(&state, &user, &id).await?;
     let (_username, nodes) = collect_client_openwrt_nodes(&state, &id).await?;

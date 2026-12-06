@@ -17,6 +17,7 @@ import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@
 import { Label } from '@/components/ui/label';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { TabsContent } from '@/components/ui/tabs';
 import { useUiStore } from '@/lib/store';
 import { usersApi, getApiErrorMessage } from '@/lib/api';
@@ -39,6 +40,7 @@ export function SettingsApiKeysTab() {
 
   // Real API Keys CRUD
   const [selectedKeyUserId, setSelectedKeyUserId] = useState<string>('');
+  const [confirmRevokeKey, setConfirmRevokeKey] = useState<{ id: string; name: string } | null>(null);
   const effectiveKeyUserId = selectedKeyUserId || user?.id || '';
 
   const { data: usersRes } = useQuery({
@@ -86,6 +88,7 @@ export function SettingsApiKeysTab() {
   const deleteApiKeyMut = useMutation({
     mutationFn: (keyId: string) => usersApi.deleteApiKey(effectiveKeyUserId, keyId),
     onSuccess: () => {
+      setConfirmRevokeKey(null);
       qc.invalidateQueries({ queryKey: ['api-keys', effectiveKeyUserId] });
       toast({ title: isRu ? 'API-ключ отозван' : 'API key revoked', variant: 'success' });
     },
@@ -188,7 +191,7 @@ export function SettingsApiKeysTab() {
                         size="icon"
                         variant="ghost"
                         aria-label={`Revoke ${k.name}`}
-                        onClick={() => deleteApiKeyMut.mutate(k.id)}
+                        onClick={() => setConfirmRevokeKey({ id: k.id, name: k.name })}
                       >
                         <Trash2 className="h-4 w-4 text-red-400" />
                       </Button>
@@ -279,6 +282,23 @@ export function SettingsApiKeysTab() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmRevokeKey)}
+        onOpenChange={(o) => !o && setConfirmRevokeKey(null)}
+        title={isRu ? 'Отозвать API-ключ?' : 'Revoke API key?'}
+        description={
+          confirmRevokeKey
+            ? isRu
+              ? `Ключ «${confirmRevokeKey.name}» перестанет работать немедленно.`
+              : `Key "${confirmRevokeKey.name}" will stop working immediately.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Отозвать' : 'Revoke'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteApiKeyMut.isPending}
+        onConfirm={() => confirmRevokeKey && deleteApiKeyMut.mutate(confirmRevokeKey.id)}
+      />
 
     </>
   );

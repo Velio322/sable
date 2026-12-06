@@ -1,4 +1,5 @@
 use crate::api::common::{ok, AppJson};
+use crate::audit::{self, AuditEntry};
 use crate::auth::crypto::ct_eq;
 use crate::auth::extract::AuthUser;
 use crate::db::enums::UserRole;
@@ -142,6 +143,8 @@ async fn login_telegram(
 async fn link_telegram(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<TgAuthData>,
 ) -> AppResult<Json<Value>> {
     if user.is_api_key {
@@ -164,10 +167,23 @@ async fn link_telegram(
         .bind(crate::db::now())
         .execute(&state.db)
         .await?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("LINK_TELEGRAM", "user")
+            .user(&user.id)
+            .resource_id(&user.id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }
 
-async fn unlink_telegram(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<Value>> {
+async fn unlink_telegram(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
+) -> AppResult<Json<Value>> {
     if user.is_api_key {
         return Err(AppError::forbidden("API keys cannot manage Telegram links"));
     }
@@ -176,5 +192,13 @@ async fn unlink_telegram(State(state): State<AppState>, user: AuthUser) -> AppRe
         .bind(crate::db::now())
         .execute(&state.db)
         .await?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("UNLINK_TELEGRAM", "user")
+            .user(&user.id)
+            .resource_id(&user.id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }

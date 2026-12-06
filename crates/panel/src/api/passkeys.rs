@@ -1,5 +1,6 @@
 use crate::api::auth::complete_login;
 use crate::api::common::{ok, valid_id, AppJson, OptionalJson};
+use crate::audit::{self, AuditEntry};
 use crate::auth::extract::AuthUser;
 use crate::db::enums::UserRole;
 use crate::error::{AppError, AppResult};
@@ -125,6 +126,8 @@ async fn register_start(State(state): State<AppState>, user: AuthUser) -> AppRes
 async fn register_finish(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<RegisterFinishReq>,
 ) -> AppResult<Json<Value>> {
     if user.is_api_key {
@@ -161,6 +164,15 @@ async fn register_finish(
     .bind(now)
     .execute(&state.db)
     .await?;
+
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("REGISTER_PASSKEY", "user")
+            .user(&user.id)
+            .resource_id(&id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
 
     Ok(Json(json!({
         "id": id,
@@ -207,7 +219,7 @@ async fn login_start(
         }
         let Some(uid) = expected_user_id.filter(|_| !passkeys.is_empty()) else {
             return Err(AppError::bad_request(
-                "No passkeys registered for this account",
+                "Passkey authentication unavailable for this request",
             ));
         };
         let (rcr, st) = webauthn
@@ -372,6 +384,8 @@ async fn login_finish(
 async fn remove(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     Path(id): Path<String>,
 ) -> AppResult<Json<Value>> {
     if user.is_api_key {
@@ -388,5 +402,13 @@ async fn remove(
     if res.rows_affected() == 0 {
         return Err(AppError::not_found("Passkey not found"));
     }
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("DELETE_PASSKEY", "user")
+            .user(&user.id)
+            .resource_id(&id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }

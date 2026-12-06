@@ -14,7 +14,7 @@ pub async fn run(cfg: Config) -> Result<()> {
         .await?;
 
     run_migrations(&pool).await?;
-    seed_initial_data(&pool, cfg.production).await?;
+    seed_initial_data(&pool, cfg.production, Some(&cfg.data_dir)).await?;
 
     let state = AppState::new(pool, cfg.clone());
 

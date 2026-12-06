@@ -5,7 +5,11 @@ use anyhow::Result;
 use sqlx::PgPool;
 
 /// Seeds default super-admin user and baseline plans if none exist yet.
-pub async fn seed_initial_data(pool: &PgPool, production: bool) -> Result<()> {
+pub async fn seed_initial_data(
+    pool: &PgPool,
+    production: bool,
+    data_dir: Option<&std::path::Path>,
+) -> Result<()> {
     let user_count: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "User""#)
         .fetch_one(pool)
         .await?;
@@ -24,11 +28,31 @@ pub async fn seed_initial_data(pool: &PgPool, production: bool) -> Result<()> {
             Some(p) => p,
             None if production => {
                 let generated = crate::auth::crypto::generate_user_password(24);
-                tracing::warn!(
-                    username = %username,
-                    password = %generated,
-                    "ADMIN_PASSWORD unset in production; generated one-time SUPER_ADMIN bootstrap password — rotate immediately"
-                );
+                let out_path = data_dir
+                    .map(|d| d.join("bootstrap-admin.txt"))
+                    .unwrap_or_else(|| std::path::PathBuf::from("bootstrap-admin.txt"));
+                if let Some(parent) = out_path.parent().filter(|p| !p.as_os_str().is_empty()) {
+                    let _ = std::fs::create_dir_all(parent);
+                }
+                let content = format!("username={username}\npassword={generated}\n");
+                let wrote_file = std::fs::write(&out_path, content).is_ok();
+                #[cfg(unix)]
+                if wrote_file {
+                    use std::os::unix::fs::PermissionsExt;
+                    let _ = std::fs::set_permissions(&out_path, std::fs::Permissions::from_mode(0o600));
+                }
+                if wrote_file {
+                    tracing::warn!(
+                        username = %username,
+                        credentials_file = %out_path.display(),
+                        "ADMIN_PASSWORD unset in production; wrote one-time SUPER_ADMIN credentials to file (0600) — rotate and remove file immediately"
+                    );
+                } else {
+                    tracing::warn!(
+                        username = %username,
+                        "ADMIN_PASSWORD unset in production and credentials file could not be written; set ADMIN_PASSWORD or reset via DB"
+                    );
+                }
                 generated
             }
             None => "admin123".to_string(),

@@ -99,6 +99,48 @@ pub fn verify_totp_code(secret_b32: &str, code: &str) -> bool {
     totp.check_current(code.trim()).unwrap_or(false)
 }
 
+fn check_and_consume_totp(state: &AppState, user_id: &str, code: &str) -> bool {
+    let now = std::time::Instant::now();
+    if state.used_totp_codes.len() > 1000 {
+        state
+            .used_totp_codes
+            .retain(|_, exp| *exp > now);
+    }
+    let key = format!("{user_id}:{}", code.trim());
+    if state
+        .used_totp_codes
+        .get(&key)
+        .is_some_and(|exp| *exp > now)
+    {
+        return false;
+    }
+    state
+        .used_totp_codes
+        .insert(key, now + std::time::Duration::from_secs(120));
+    true
+}
+
+fn consume_2fa_challenge(state: &AppState, token: &str) -> bool {
+    let now = std::time::Instant::now();
+    if state.used_2fa_challenges.len() > 1000 {
+        state
+            .used_2fa_challenges
+            .retain(|_, exp| *exp > now);
+    }
+    let key = sha256_hex(token);
+    if state
+        .used_2fa_challenges
+        .get(&key)
+        .is_some_and(|exp| *exp > now)
+    {
+        return false;
+    }
+    state
+        .used_2fa_challenges
+        .insert(key, now + std::time::Duration::from_secs(300));
+    true
+}
+
 pub(crate) async fn complete_login(
     state: &AppState,
     user_id: &str,
@@ -200,8 +242,18 @@ async fn login(
         return Err(AppError::unauthorized("Invalid credentials"));
     };
 
+    let user_id: String = row.try_get("id")?;
     let pw_hash: String = row.try_get("password")?;
     if !verify_password(&body.password, &pw_hash).await? {
+        audit::spawn(
+            &state.db,
+            AuditEntry::new("LOGIN_FAILED", "user")
+                .user(&user_id)
+                .resource_id(&user_id)
+                .details(json!({ "reason": "invalid_password" }))
+                .ip(&*ip)
+                .user_agent(user_agent(&headers)),
+        );
         return Err(AppError::unauthorized("Invalid credentials"));
     }
     let banned: bool = row.try_get("banned")?;
@@ -209,7 +261,6 @@ async fn login(
         return Err(AppError::forbidden("Account is banned"));
     }
 
-    let user_id: String = row.try_get("id")?;
     let username: String = row.try_get("username")?;
     let email: Option<String> = row.try_get("email")?;
     let role: UserRole = row.try_get("role")?;
@@ -225,7 +276,9 @@ async fn login(
                 .as_deref()
                 .is_some_and(|c| {
                     open_totp_secret(&state, sec)
-                        .map(|plain| verify_totp_code(&plain, c))
+                        .map(|plain| {
+                            verify_totp_code(&plain, c) && check_and_consume_totp(&state, &user_id, c)
+                        })
                         .unwrap_or(false)
                 });
             if !valid {
@@ -277,18 +330,35 @@ async fn login_2fa(
     if row.try_get::<bool, _>("banned")? {
         return Err(AppError::forbidden("Account is banned"));
     }
+    let totp_enabled: bool = row.try_get::<Option<bool>, _>("totpEnabled")?.unwrap_or(false);
+    if !totp_enabled {
+        return Err(AppError::bad_request("2FA is not enabled"));
+    }
     let totp_secret: Option<String> = row.try_get("totpSecret")?;
     let Some(sec) = totp_secret.as_deref().filter(|s| !s.is_empty()) else {
         return Err(AppError::bad_request("2FA is not configured"));
     };
+    let uid: String = row.try_get("id")?;
     let plain_sec = open_totp_secret(&state, sec)?;
-    if !verify_totp_code(&plain_sec, &body.code) {
+    if !verify_totp_code(&plain_sec, &body.code) || !check_and_consume_totp(&state, &uid, &body.code) {
+        audit::spawn(
+            &state.db,
+            AuditEntry::new("LOGIN_FAILED", "user")
+                .user(&uid)
+                .resource_id(&uid)
+                .details(json!({ "reason": "invalid_2fa_code" }))
+                .ip(&*ip)
+                .user_agent(user_agent(&headers)),
+        );
         return Err(AppError::unauthorized("Invalid 2FA code"));
+    }
+    if !consume_2fa_challenge(&state, &body.challenge_token) {
+        return Err(AppError::unauthorized("2FA challenge already used"));
     }
 
     complete_login(
         &state,
-        &row.try_get::<String, _>("id")?,
+        &uid,
         &row.try_get::<String, _>("username")?,
         row.try_get("email")?,
         row.try_get("role")?,

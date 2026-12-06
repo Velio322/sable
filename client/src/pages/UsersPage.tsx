@@ -30,7 +30,8 @@ import { Label } from '@/components/ui/label';
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select';
 import { Skeleton } from '@/components/ui/skeleton';
 import { PageHero, RackEmptyState } from '@/components/ui/PagePrimitives';
-import { getApiErrorMessage, usersApi } from '@/lib/api';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+import { getApiErrorMessage, resellersApi, usersApi } from '@/lib/api';
 import { formatDateTime, randomPassword } from '@/lib/core-utils';
 import { useAuthStore, useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
@@ -67,6 +68,7 @@ export function UsersPage() {
   const [search, setSearch] = useState('');
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<User | null>(null);
+  const [confirmDeleteUser, setConfirmDeleteUser] = useState<User | null>(null);
   const [revealedPassword, setRevealedPassword] = useState<{ username: string; password: string } | null>(
     null,
   );
@@ -75,6 +77,7 @@ export function UsersPage() {
   const [username, setUsername] = useState('');
   const [email, setEmail] = useState('');
   const [role, setRole] = useState<UserRole>('OPERATOR');
+  const [resellerId, setResellerId] = useState<string>('');
   const [language, setLanguage] = useState<Language>('en');
   const [password, setPassword] = useState('');
 
@@ -82,6 +85,21 @@ export function UsersPage() {
     queryKey: ['users', search],
     queryFn: () => usersApi.list({ search: search.trim() || undefined, limit: 100 }),
   });
+
+  const isAdminViewer = currentUser?.role === 'SUPER_ADMIN' || currentUser?.role === 'ADMIN';
+  const { data: resellers = [] } = useQuery({
+    queryKey: ['resellers'],
+    queryFn: () => resellersApi.list(),
+    enabled: isAdminViewer,
+  });
+
+  const resellerNames = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const r of resellers) {
+      map.set(r.id, r.name);
+    }
+    return map;
+  }, [resellers]);
 
   const users = usersRes?.data ?? [];
 
@@ -114,6 +132,7 @@ export function UsersPage() {
     setUsername('');
     setEmail('');
     setRole('OPERATOR');
+    setResellerId('');
     setLanguage(uiLang);
     setPassword(randomPassword(16));
     setModalOpen(true);
@@ -124,6 +143,7 @@ export function UsersPage() {
     setUsername(u.username);
     setEmail(u.email ?? '');
     setRole(u.role);
+    setResellerId(u.resellerId ?? '');
     setLanguage(u.language === 'ru' ? 'ru' : 'en');
     setPassword('');
     setModalOpen(true);
@@ -131,10 +151,13 @@ export function UsersPage() {
 
   const saveMut = useMutation({
     mutationFn: async () => {
+      const effectiveResellerId =
+        role === 'RESELLER' || role === 'OPERATOR' ? resellerId.trim() || null : null;
       if (editing) {
         const updated = await usersApi.update(editing.id, {
           email: email.trim() || null,
           role,
+          resellerId: effectiveResellerId,
           language,
           ...(password.trim() ? { password: password.trim() } : {}),
         });
@@ -145,6 +168,7 @@ export function UsersPage() {
         username: username.trim(),
         email: email.trim() || undefined,
         role,
+        ...(effectiveResellerId ? { resellerId: effectiveResellerId } : {}),
         language,
         password: nextPass,
       });
@@ -202,9 +226,16 @@ export function UsersPage() {
   const deleteMut = useMutation({
     mutationFn: (id: string) => usersApi.delete(id),
     onSuccess: () => {
+      setConfirmDeleteUser(null);
       qc.invalidateQueries({ queryKey: ['users'] });
       toast({ title: isRu ? 'Пользователь удалён' : 'User deleted', variant: 'success' });
     },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка удаления' : 'Delete failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
   });
 
   return (
@@ -298,9 +329,16 @@ export function UsersPage() {
                           <div className="text-xs text-muted-foreground">{u.email || '—'}</div>
                         </td>
                         <td className="py-1.5 px-2">
-                          <Badge variant={roleBadgeVariant(u.role)} className="font-mono text-[10px]">
-                            {u.role}
-                          </Badge>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant={roleBadgeVariant(u.role)} className="font-mono text-[10px]">
+                              {u.role}
+                            </Badge>
+                            {u.resellerId && (
+                              <Badge variant="outline" className="text-[10px]">
+                                {resellerNames.get(u.resellerId) ?? u.resellerId.slice(0, 8)}
+                              </Badge>
+                            )}
+                          </div>
                         </td>
                         <td className="py-1.5 px-2">
                           <Badge variant={u.totpEnabled ? 'success' : 'secondary'}>
@@ -340,7 +378,7 @@ export function UsersPage() {
                                   <Ban className="h-4 w-4 text-amber-400" />
                                 )}
                               </Button>
-                              <Button size="icon" variant="ghost" onClick={() => deleteMut.mutate(u.id)}>
+                              <Button size="icon" variant="ghost" onClick={() => setConfirmDeleteUser(u)}>
                                 <Trash2 className="h-4 w-4 text-red-400" />
                               </Button>
                             </div>
@@ -414,6 +452,27 @@ export function UsersPage() {
                 </Select>
               </div>
             </div>
+            {(role === 'RESELLER' || role === 'OPERATOR') && (
+              <div className="space-y-1.5">
+                <Label>{isRu ? 'Реселлер (Tenant)' : 'Assigned Reseller (Tenant)'}</Label>
+                <Select
+                  value={resellerId || '__none__'}
+                  onValueChange={(v) => setResellerId(v === '__none__' ? '' : v)}
+                >
+                  <SelectTrigger>
+                    <SelectValue placeholder={isRu ? 'Не назначен' : 'Unassigned'} />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="__none__">{isRu ? 'Без реселлера' : 'None'}</SelectItem>
+                    {resellers.map((r) => (
+                      <SelectItem key={r.id} value={r.id}>
+                        {r.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
             <div className="space-y-1.5">
               <div className="flex items-center justify-between">
                 <Label>{editing ? (isRu ? 'Новый пароль (опционально)' : 'New Password (optional)') : isRu ? 'Пароль' : 'Password'}</Label>
@@ -482,6 +541,23 @@ export function UsersPage() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteUser)}
+        onOpenChange={(o) => !o && setConfirmDeleteUser(null)}
+        title={isRu ? 'Удалить пользователя?' : 'Delete user?'}
+        description={
+          confirmDeleteUser
+            ? isRu
+              ? `Учётная запись «${confirmDeleteUser.username}» будет удалена без возможности восстановления.`
+              : `Account "${confirmDeleteUser.username}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteMut.isPending}
+        onConfirm={() => confirmDeleteUser && deleteMut.mutate(confirmDeleteUser.id)}
+      />
     </div>
   );
 }

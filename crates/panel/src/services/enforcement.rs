@@ -225,6 +225,7 @@ async fn enforce_client_policies_tx(
     let new_reason = restriction_reason(expire_at, traffic_limit, used_traffic, now);
     let changed = current_reason.as_deref() != new_reason;
     let mut affected_nodes: Vec<String> = Vec::new();
+    let hit_traffic_limit = changed && new_reason == Some("TRAFFIC");
 
     if changed {
         let new_rev = access_rev.saturating_add(1);
@@ -264,6 +265,18 @@ async fn enforce_client_policies_tx(
     }
 
     tx.commit().await?;
+    if hit_traffic_limit {
+        crate::services::webhook::emit(
+            state,
+            "clients",
+            "traffic.limit",
+            json!({
+                "clientId": client_id,
+                "usedTraffic": used_traffic,
+                "trafficLimit": traffic_limit
+            }),
+        );
+    }
     Ok((changed, reset_performed, affected_nodes))
 }
 

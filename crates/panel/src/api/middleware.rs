@@ -35,7 +35,10 @@ pub async fn security_headers(
 
     // The public subscription page ships its own inline script and style; everything else is
     // the SPA, which only needs same-origin scripts.
-    let csp = if req.uri().path().starts_with("/sub/") {
+    let req_path = req.uri().path();
+    let is_sub_page_route = req_path.starts_with("/sub/")
+        || (req_path.starts_with("/api/v1/client/") && req_path.ends_with("/sub"));
+    let csp = if is_sub_page_route {
         CSP_SUB_PAGE
     } else {
         CSP_APP
@@ -214,8 +217,13 @@ fn is_credential_endpoint(path: &str) -> bool {
         || path.ends_with("/login/2fa")
         || path.ends_with("/login/start")
         || path.ends_with("/login/finish")
+        || path.ends_with("/2fa/setup")
         || path.ends_with("/2fa/enable")
         || path.ends_with("/2fa/disable")
+        || path.ends_with("/telegram/login")
+        || path.ends_with("/telegram/link")
+        || path.ends_with("/passkeys/register/start")
+        || path.ends_with("/passkeys/register/finish")
         || path.ends_with("/change-password")
 }
 
@@ -312,13 +320,18 @@ mod tests {
             "/login/start",
             "/login/finish",
             "/api/v1/auth/login",
+            "/api/v1/auth/2fa/setup",
             "/api/v1/auth/2fa/enable",
             "/api/v1/auth/2fa/disable",
+            "/api/v1/auth/telegram/login",
+            "/api/v1/auth/telegram/link",
+            "/api/v1/auth/passkeys/register/start",
+            "/api/v1/auth/passkeys/register/finish",
             "/api/v1/auth/change-password",
         ] {
             assert!(is_credential_endpoint(p), "{p}");
         }
-        for p in ["/me", "/logout", "/", "/register/start", "/2fa/status"] {
+        for p in ["/me", "/logout", "/", "/2fa/status"] {
             assert!(!is_credential_endpoint(p), "{p}");
         }
     }
@@ -358,5 +371,35 @@ mod tests {
             };
             assert_eq!(resp.status(), expected, "request {i}");
         }
+    }
+
+    #[tokio::test]
+    async fn canonical_client_sub_route_receives_sub_page_csp() {
+        let mut cfg = Config::default();
+        cfg.data_dir = std::env::temp_dir().join(format!("mypanel-csp-test-{}", uuid::Uuid::new_v4()));
+        let pool = PgPoolOptions::new()
+            .connect_lazy("postgres://postgres:postgres@127.0.0.1:5432/nonexistent")
+            .unwrap();
+        let st = AppState::new(pool, cfg);
+
+        let app = Router::new()
+            .route("/api/v1/client/{sub_token}/sub", axum::routing::get(|| async { "ok" }))
+            .layer(mw::from_fn_with_state(st, super::security_headers));
+
+        let resp = app
+            .oneshot(
+                Request::builder()
+                    .uri("/api/v1/client/abc123/sub")
+                    .body(Body::empty())
+                    .unwrap(),
+            )
+            .await
+            .unwrap();
+        let csp = resp
+            .headers()
+            .get("content-security-policy")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("");
+        assert_eq!(csp, super::CSP_SUB_PAGE);
     }
 }

@@ -51,6 +51,8 @@ pub struct AppState {
     pub redis_client: Option<redis::Client>,
     pub passkey_reg_states: Arc<DashMap<String, (Instant, PasskeyRegistration)>>,
     pub passkey_auth_states: Arc<DashMap<String, (Instant, PasskeyAuthState)>>,
+    pub used_totp_codes: Arc<DashMap<String, Instant>>,
+    pub used_2fa_challenges: Arc<DashMap<String, Instant>>,
 }
 
 impl AppState {
@@ -59,7 +61,20 @@ impl AppState {
         let encryption_key = cfg
             .encryption_key
             .as_deref()
-            .and_then(|raw| crate::auth::crypto::parse_encryption_key(raw).ok());
+            .and_then(|raw| crate::auth::crypto::parse_encryption_key(raw).ok())
+            .or_else(|| {
+                crate::auth::crypto::load_or_generate_encryption_key(&cfg.data_dir)
+                    .map_err(|e| {
+                        tracing::warn!(error = %e, "could not persist encryption.key; falling back to ephemeral key");
+                    })
+                    .ok()
+            })
+            .or_else(|| {
+                use rand::RngCore;
+                let mut ephemeral = [0u8; 32];
+                rand::rngs::OsRng.fill_bytes(&mut ephemeral);
+                Some(ephemeral)
+            });
 
         let global_limiter = Arc::new(RateLimiter::new(
             Duration::from_millis(cfg.rate_limit_window_ms.max(1000)),
@@ -138,6 +153,8 @@ impl AppState {
             redis_client,
             passkey_reg_states: Arc::new(DashMap::new()),
             passkey_auth_states: Arc::new(DashMap::new()),
+            used_totp_codes: Arc::new(DashMap::new()),
+            used_2fa_challenges: Arc::new(DashMap::new()),
         }
     }
 

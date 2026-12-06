@@ -1167,6 +1167,12 @@ async fn update(
     } else {
         outbox::spawn_push_config_many(&state, affected_nodes.clone());
     }
+    crate::services::webhook::emit(
+        &state,
+        "clients",
+        "client.updated",
+        json!({ "clientId": id, "subToken": sub_token }),
+    );
 
     audit::spawn(
         &state.db,
@@ -1225,6 +1231,12 @@ async fn remove(
     } else {
         outbox::spawn_push_config_many(&state, node_ids);
     }
+    crate::services::webhook::emit(
+        &state,
+        "clients",
+        "client.deleted",
+        json!({ "clientId": id }),
+    );
 
     audit::spawn(
         &state.db,
@@ -1503,6 +1515,12 @@ async fn set_client_nodes(
     } else {
         outbox::spawn_push_config_many(&state, affected_nodes.clone());
     }
+    crate::services::webhook::emit(
+        &state,
+        "clients",
+        "client.updated",
+        json!({ "clientId": id, "subToken": sub_token }),
+    );
 
     audit::spawn(
         &state.db,

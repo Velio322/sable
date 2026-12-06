@@ -1,9 +1,12 @@
 use crate::api::auth::{open_totp_secret, seal_totp_secret, verify_totp_code};
 use crate::api::common::{ok, AppJson};
+use crate::audit::{self, AuditEntry};
 use crate::auth::extract::AuthUser;
 use crate::error::{AppError, AppResult};
+use crate::net::{user_agent, ClientIp};
 use crate::state::AppState;
 use axum::extract::State;
+use axum::http::HeaderMap;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use rand::RngCore;
@@ -87,6 +90,8 @@ async fn setup(State(state): State<AppState>, user: AuthUser) -> AppResult<Json<
 async fn enable(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<CodeReq>,
 ) -> AppResult<Json<Value>> {
     if user.is_api_key {
@@ -109,12 +114,22 @@ async fn enable(
         .bind(crate::db::now())
         .execute(&state.db)
         .await?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("ENABLE_2FA", "user")
+            .user(&user.id)
+            .resource_id(&user.id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }
 
 async fn disable(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<CodeReq>,
 ) -> AppResult<Json<Value>> {
     if user.is_api_key {
@@ -141,5 +156,13 @@ async fn disable(
     .bind(crate::db::now())
     .execute(&state.db)
     .await?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("DISABLE_2FA", "user")
+            .user(&user.id)
+            .resource_id(&user.id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }

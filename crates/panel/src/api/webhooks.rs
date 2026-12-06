@@ -1,10 +1,13 @@
 use crate::api::common::{ok, valid_id, AppJson};
+use crate::audit::{self, AuditEntry};
+use crate::auth::crypto::{seal_if_key, AAD_WEBHOOK_SECRET};
 use crate::auth::extract::AuthUser;
 use crate::error::{AppError, AppResult};
+use crate::net::{user_agent, ClientIp};
 use crate::services::webhook;
 use crate::state::AppState;
 use axum::extract::{Path, State};
-use axum::http::StatusCode;
+use axum::http::{HeaderMap, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -90,6 +93,8 @@ async fn get_one(
 async fn create(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<UpsertWebhookReq>,
 ) -> AppResult<Response> {
     user.require_admin()?;
@@ -102,6 +107,7 @@ async fn create(
     } else {
         body.secret
     };
+    let sealed_secret = seal_if_key(state.encryption_key(), &secret, AAD_WEBHOOK_SECRET)?;
     let r = sqlx::query(
         r#"INSERT INTO "Webhook" (id, name, url, secret, scopes, events, active, "createdAt", "updatedAt")
            VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $8)
@@ -110,13 +116,21 @@ async fn create(
     .bind(&id)
     .bind(body.name.trim())
     .bind(body.url.trim())
-    .bind(&secret)
+    .bind(&sealed_secret)
     .bind(&body.scopes)
     .bind(&body.events)
     .bind(body.active)
     .bind(now)
     .fetch_one(&state.db)
     .await?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("CREATE", "webhook")
+            .user(&user.id)
+            .resource_id(&id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     let mut val = webhook_json(&r)?;
     if let Some(m) = val.as_object_mut() {
         m.insert("secret".into(), json!(secret));
@@ -128,12 +142,19 @@ async fn update(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
+    ip: ClientIp,
+    headers: HeaderMap,
     AppJson(body): AppJson<UpsertWebhookReq>,
 ) -> AppResult<Json<Value>> {
     user.require_admin()?;
     valid_id(&id)?;
     let allow_private = !state.cfg.production && state.cfg.allow_private_nodes;
     crate::net::validate_outbound_url(body.url.trim(), allow_private).await?;
+    let sealed_secret = if body.secret.trim().is_empty() {
+        String::new()
+    } else {
+        seal_if_key(state.encryption_key(), body.secret.trim(), AAD_WEBHOOK_SECRET)?
+    };
     let r = sqlx::query(
         r#"UPDATE "Webhook"
            SET name = $2, url = $3, secret = CASE WHEN $4 = '' THEN secret ELSE $4 END,
@@ -144,7 +165,7 @@ async fn update(
     .bind(&id)
     .bind(body.name.trim())
     .bind(body.url.trim())
-    .bind(body.secret.trim())
+    .bind(&sealed_secret)
     .bind(&body.scopes)
     .bind(&body.events)
     .bind(body.active)
@@ -152,6 +173,14 @@ async fn update(
     .fetch_optional(&state.db)
     .await?
     .ok_or_else(|| AppError::not_found("Webhook not found"))?;
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("UPDATE", "webhook")
+            .user(&user.id)
+            .resource_id(&id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(Json(webhook_json(&r)?))
 }
 
@@ -159,6 +188,8 @@ async fn remove(
     State(state): State<AppState>,
     user: AuthUser,
     Path(id): Path<String>,
+    ip: ClientIp,
+    headers: HeaderMap,
 ) -> AppResult<Json<Value>> {
     user.require_admin()?;
     valid_id(&id)?;
@@ -169,6 +200,14 @@ async fn remove(
     if res.rows_affected() == 0 {
         return Err(AppError::not_found("Webhook not found"));
     }
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("DELETE", "webhook")
+            .user(&user.id)
+            .resource_id(&id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(ok())
 }
 

@@ -1,3 +1,4 @@
+use crate::auth::crypto::{open_if_encrypted, AAD_SYSTEM_SETTING};
 use crate::state::AppState;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -72,7 +73,11 @@ pub async fn load_telegram_config(state: &AppState) -> TelegramRuntimeConfig {
             match k.as_str() {
                 "telegram_bot_token" => {
                     if let Some(tok) = value_as_nonempty_str(&v) {
-                        cfg.bot_token = Some(tok);
+                        if let Ok(plain) =
+                            open_if_encrypted(state.encryption_key(), &tok, AAD_SYSTEM_SETTING)
+                        {
+                            cfg.bot_token = Some(plain);
+                        }
                     }
                 }
                 "telegram_bot_username" => {

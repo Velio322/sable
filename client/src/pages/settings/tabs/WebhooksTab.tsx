@@ -16,28 +16,34 @@ import { Label } from '@/components/ui/label';
 import { Switch } from '@/components/ui/switch';
 import { Checkbox } from '@/components/ui/checkbox';
 import { RackEmptyState } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { TabsContent } from '@/components/ui/tabs';
 import { webhooksApi, getApiErrorMessage } from '@/lib/api';
-import { randomHex } from '@/lib/core-utils';
+import { formatDateTime, randomHex } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
-import { useAuthStore } from '@/lib/store';
+import { useAuthStore, useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
 import type { WebhookItem } from '@/types';
 
-const WEBHOOK_SCOPES = ['user', 'node', 'service'] as const;
+const WEBHOOK_SCOPES = ['clients', 'nodes', 'system'] as const;
 const WEBHOOK_EVENTS = [
   'client.created',
   'client.updated',
   'client.deleted',
+  'client.banned',
+  'client.unbanned',
+  'traffic.limit',
   'node.online',
   'node.offline',
-  'traffic.limit',
+  'backup.completed',
+  'backup.failed',
 ] as const;
 
 export function SettingsWebhooksTab() {
   const qc = useQueryClient();
   const { language } = useTranslation();
   const isRu = language === 'ru';
+  const timezone = useUiStore((s) => s.timezone);
   const userRole = useAuthStore((s) => s.user?.role);
   const isAdmin = userRole === 'SUPER_ADMIN' || userRole === 'ADMIN';
   // --- Webhooks CRUD
@@ -49,10 +55,11 @@ export function SettingsWebhooksTab() {
 
   const [whModalOpen, setWhModalOpen] = useState(false);
   const [editingWh, setEditingWh] = useState<WebhookItem | null>(null);
+  const [confirmDeleteWh, setConfirmDeleteWh] = useState<WebhookItem | null>(null);
   const [whName, setWhName] = useState('');
   const [whUrl, setWhUrl] = useState('');
   const [whSecret, setWhSecret] = useState('');
-  const [whScopes, setWhScopes] = useState<string[]>(['user', 'node']);
+  const [whScopes, setWhScopes] = useState<string[]>(['clients', 'nodes']);
   const [whEvents, setWhEvents] = useState<string[]>([]);
   const [whActive, setWhActive] = useState(true);
 
@@ -61,7 +68,7 @@ export function SettingsWebhooksTab() {
     setWhName('');
     setWhUrl('');
     setWhSecret(randomHex(24));
-    setWhScopes(['user', 'node']);
+    setWhScopes(['clients', 'nodes']);
     setWhEvents([]);
     setWhActive(true);
     setWhModalOpen(true);
@@ -140,7 +147,17 @@ export function SettingsWebhooksTab() {
 
   const deleteWhMut = useMutation({
     mutationFn: (id: string) => webhooksApi.delete(id),
-    onSuccess: () => qc.invalidateQueries({ queryKey: ['webhooks'] }),
+    onSuccess: () => {
+      setConfirmDeleteWh(null);
+      qc.invalidateQueries({ queryKey: ['webhooks'] });
+      toast({ title: isRu ? 'Вебхук удалён' : 'Webhook deleted', variant: 'success' });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка удаления' : 'Delete failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
   });
 
 
@@ -228,6 +245,19 @@ export function SettingsWebhooksTab() {
                             </Badge>
                           ))}
                         </div>
+                        {(wh.lastDeliveredAt || wh.lastError) && (
+                          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+                            {wh.lastDeliveredAt && (
+                              <span className="font-mono text-muted-foreground">
+                                {isRu ? 'Доставка: ' : 'Last delivery: '}
+                                {formatDateTime(wh.lastDeliveredAt, timezone)}
+                              </span>
+                            )}
+                            {wh.lastError && (
+                              <span className="text-red-400">{wh.lastError}</span>
+                            )}
+                          </div>
+                        )}
                       </div>
                       <div className="flex items-center gap-1">
                         <Button
@@ -243,7 +273,7 @@ export function SettingsWebhooksTab() {
                             <Button size="sm" variant="ghost" onClick={() => openEditWh(wh)}>
                               {isRu ? 'Изменить' : 'Edit'}
                             </Button>
-                            <Button size="icon" variant="ghost" onClick={() => deleteWhMut.mutate(wh.id)}>
+                            <Button size="icon" variant="ghost" onClick={() => setConfirmDeleteWh(wh)}>
                               <Trash2 className="h-4 w-4 text-red-400" />
                             </Button>
                           </>
@@ -359,6 +389,23 @@ export function SettingsWebhooksTab() {
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(confirmDeleteWh)}
+        onOpenChange={(o) => !o && setConfirmDeleteWh(null)}
+        title={isRu ? 'Удалить вебхук?' : 'Delete webhook?'}
+        description={
+          confirmDeleteWh
+            ? isRu
+              ? `Вебхук «${confirmDeleteWh.name}» будет удалён без возможности восстановления.`
+              : `Webhook "${confirmDeleteWh.name}" will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={isRu ? 'Удалить' : 'Delete'}
+        cancelLabel={isRu ? 'Отмена' : 'Cancel'}
+        loading={deleteWhMut.isPending}
+        onConfirm={() => confirmDeleteWh && deleteWhMut.mutate(confirmDeleteWh.id)}
+      />
     </>
   );
 }

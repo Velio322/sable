@@ -28,6 +28,7 @@ import {
   StatusFilterPills,
   ViewModeToggle,
 } from '@/components/ui/PagePrimitives';
+import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { CreateClientModal } from '@/components/modals/CreateClientModal';
 import { EditClientModal, type EditClientTab } from '@/components/modals/EditClientModal';
 import { SubscriptionModal } from '@/components/modals/SubscriptionModal';
@@ -238,9 +239,13 @@ export function ClientsPage() {
       }),
   });
 
+  const [confirmDeleteClient, setConfirmDeleteClient] = useState<Client | null>(null);
+  const [confirmBulkDelete, setConfirmBulkDelete] = useState(false);
+
   const deleteMut = useMutation({
     mutationFn: (id: string) => clientsApi.delete(id),
     onSuccess: () => {
+      setConfirmDeleteClient(null);
       invalidate();
       toast({ title: isRu ? 'Клиент удалён' : 'Client deleted', variant: 'success' });
     },
@@ -263,6 +268,7 @@ export function ClientsPage() {
         planId: payload.planId,
       }),
     onSuccess: (out) => {
+      setConfirmBulkDelete(false);
       setSelectedIds([]);
       invalidate();
       toast({
@@ -434,7 +440,7 @@ export function ClientsPage() {
             <Button
               size="sm"
               variant="destructive"
-              onClick={() => bulkMut.mutate({ action: 'delete' })}
+              onClick={() => setConfirmBulkDelete(true)}
             >
               <Trash2 className="h-3.5 w-3.5" /> {t('common.delete')}
             </Button>
@@ -568,7 +574,7 @@ export function ClientsPage() {
               onEditNodes={() => openEdit(client, 'nodes')}
               onResetTraffic={() => resetMut.mutate(client.id)}
               onToggleBan={() => banMut.mutate(client.id)}
-              onDelete={() => deleteMut.mutate(client.id)}
+              onDelete={() => setConfirmDeleteClient(client)}
             />
           ))}
         </div>
@@ -609,7 +615,7 @@ export function ClientsPage() {
                       onEditNodes={() => openEdit(client, 'nodes')}
                       onResetTraffic={() => resetMut.mutate(client.id)}
                       onToggleBan={() => banMut.mutate(client.id)}
-                      onDelete={() => deleteMut.mutate(client.id)}
+                      onDelete={() => setConfirmDeleteClient(client)}
                     />
                   ))}
                 </tbody>
@@ -677,6 +683,36 @@ export function ClientsPage() {
           setSelectedIds([]);
           invalidate();
         }}
+      />
+      <ConfirmDialog
+        open={Boolean(confirmDeleteClient)}
+        onOpenChange={(o) => !o && setConfirmDeleteClient(null)}
+        title={isRu ? 'Удалить клиента?' : 'Delete client?'}
+        description={
+          confirmDeleteClient
+            ? isRu
+              ? `Клиент «${confirmDeleteClient.username}» и его ключи будут удалены без возможности восстановления.`
+              : `Client "${confirmDeleteClient.username}" and all access credentials will be permanently deleted.`
+            : undefined
+        }
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={deleteMut.isPending}
+        onConfirm={() => confirmDeleteClient && deleteMut.mutate(confirmDeleteClient.id)}
+      />
+      <ConfirmDialog
+        open={confirmBulkDelete}
+        onOpenChange={setConfirmBulkDelete}
+        title={isRu ? 'Удалить выбранных клиентов?' : 'Delete selected clients?'}
+        description={
+          isRu
+            ? `Будет удалено клиентов: ${selectedIds.length}. Это действие необратимо.`
+            : `This will permanently delete ${selectedIds.length} selected client(s).`
+        }
+        confirmLabel={t('common.delete')}
+        cancelLabel={t('common.cancel')}
+        loading={bulkMut.isPending}
+        onConfirm={() => bulkMut.mutate({ action: 'delete' })}
       />
     </div>
   );

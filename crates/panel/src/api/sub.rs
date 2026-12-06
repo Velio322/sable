@@ -1,4 +1,5 @@
 use crate::api::common::valid_id;
+use crate::audit::{self, AuditEntry};
 use crate::auth::extract::AuthUser;
 use crate::cache::CachedSubscription;
 use crate::db::enums::{DbProtocol, Protocol};
@@ -170,10 +171,28 @@ fn attach_rendered_headers(
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }
 
+const MAX_UNLIMITED_DEVICES: i64 = 64;
+const MAX_HAPP_PEM_BYTES: usize = 2048;
+
+pub(crate) fn is_valid_hwid(h: &str) -> bool {
+    h.len() >= 8
+        && h.len() <= 64
+        && h.bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'=' | b'.'))
+}
+
+fn truncate_header_meta(v: Option<&axum::http::HeaderValue>) -> Option<String> {
+    v.and_then(|hv| hv.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.chars().take(128).collect())
+}
+
 async fn enforce_hwid_device(
     state: &AppState,
     client_id: &str,
     device_limit: Option<i32>,
+    require_hwid: bool,
     headers: &HeaderMap,
     ip: &str,
     ua: Option<&str>,
@@ -184,22 +203,16 @@ async fn enforce_hwid_device(
         .map(str::trim)
         .filter(|s| !s.is_empty());
 
-    let Some(hwid) = hwid else {
+    let Some(hwid) = hwid.filter(|h| is_valid_hwid(h)) else {
+        if require_hwid && device_limit.is_some_and(|l| l > 0) {
+            return Err(AppError::forbidden("Valid x-hwid header is required"));
+        }
         return Ok(None);
     };
 
-    let os = headers
-        .get("x-device-os")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let os_ver = headers
-        .get("x-ver-os")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
-    let model = headers
-        .get("x-device-model")
-        .and_then(|v| v.to_str().ok())
-        .map(str::to_string);
+    let os = truncate_header_meta(headers.get("x-device-os"));
+    let os_ver = truncate_header_meta(headers.get("x-ver-os"));
+    let model = truncate_header_meta(headers.get("x-device-model"));
 
     let now = crate::db::now();
     let mut tx = state.db.begin().await?;
@@ -245,21 +258,23 @@ async fn enforce_hwid_device(
                 return Err(AppError::forbidden("Device HWID limit reached"));
             }
         }
-        sqlx::query(
-            r#"INSERT INTO "Device" (id, "clientId", hwid, os, "osVersion", model, "userAgent", ip, "lastSeenAt", "createdAt", "updatedAt")
-               VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)"#,
-        )
-        .bind(crate::db::new_id())
-        .bind(client_id)
-        .bind(hwid)
-        .bind(&os)
-        .bind(&os_ver)
-        .bind(&model)
-        .bind(ua)
-        .bind(ip)
-        .bind(now)
-        .execute(&mut *tx)
-        .await?;
+        if device_limit.is_some_and(|l| l > 0) || count < MAX_UNLIMITED_DEVICES {
+            sqlx::query(
+                r#"INSERT INTO "Device" (id, "clientId", hwid, os, "osVersion", model, "userAgent", ip, "lastSeenAt", "createdAt", "updatedAt")
+                   VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $9, $9)"#,
+            )
+            .bind(crate::db::new_id())
+            .bind(client_id)
+            .bind(hwid)
+            .bind(&os)
+            .bind(&os_ver)
+            .bind(&model)
+            .bind(ua)
+            .bind(ip)
+            .bind(now)
+            .execute(&mut *tx)
+            .await?;
+        }
     }
 
     let final_count: i64 =
@@ -352,6 +367,8 @@ struct SubDeliverySettings {
     remote_dns: String,
     remote_dns_type: String,
     use_panel_srs_proxy: bool,
+    #[serde(default)]
+    require_hwid: bool,
 }
 
 fn value_as_string(v: &Value) -> String {
@@ -391,6 +408,7 @@ async fn load_sub_delivery_settings(state: &AppState) -> SubDeliverySettings {
         "sub_remote_dns",
         "sub_remote_dns_type",
         "sub_use_panel_srs_proxy",
+        "sub_require_hwid",
     ])
     .fetch_all(&state.db)
     .await
@@ -409,6 +427,7 @@ async fn load_sub_delivery_settings(state: &AppState) -> SubDeliverySettings {
                 "sub_remote_dns" => cfg.remote_dns = value_as_string(&v),
                 "sub_remote_dns_type" => cfg.remote_dns_type = value_as_string(&v),
                 "sub_use_panel_srs_proxy" => cfg.use_panel_srs_proxy = value_as_bool(&v),
+                "sub_require_hwid" => cfg.require_hwid = value_as_bool(&v),
                 _ => {}
             }
         }
@@ -1040,43 +1059,9 @@ pub(crate) async fn get_subscription(
     let hwid_str = headers
         .get("x-hwid")
         .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| is_valid_hwid(s))
         .map(ToString::to_string);
-    let hwid_headers = match enforce_hwid_device(
-        &state,
-        &client_id,
-        device_limit,
-        &headers,
-        &ip,
-        ua_opt.as_deref(),
-    )
-    .await
-    {
-        Ok(h) => h,
-        Err(e) => {
-            record_srh(
-                &state,
-                Some(client_id),
-                Some(username),
-                ip.0,
-                ua_str.to_string(),
-                profile,
-                format,
-                403,
-                hwid_str,
-            );
-            return plain_err(StatusCode::FORBIDDEN, &e.to_string());
-        }
-    };
-
-    let info = build_user_info(
-        username.clone(),
-        uuid.clone(),
-        upload_traffic,
-        download_traffic,
-        traffic_limit,
-        expire_at,
-        state.cfg.sub_url.clone(),
-    );
 
     let srr_rules = load_srr_rules(&state).await;
     let mut hdr_map = BTreeMap::new();
@@ -1114,6 +1099,43 @@ pub(crate) async fn get_subscription(
     }
 
     let delivery = load_sub_delivery_settings(&state).await;
+    let hwid_headers = match enforce_hwid_device(
+        &state,
+        &client_id,
+        device_limit,
+        delivery.require_hwid,
+        &headers,
+        &ip,
+        ua_opt.as_deref(),
+    )
+    .await
+    {
+        Ok(h) => h,
+        Err(e) => {
+            record_srh(
+                &state,
+                Some(client_id),
+                Some(username),
+                ip.0,
+                ua_str.to_string(),
+                profile,
+                format,
+                403,
+                hwid_str,
+            );
+            return plain_err(StatusCode::FORBIDDEN, &e.to_string());
+        }
+    };
+
+    let info = build_user_info(
+        username.clone(),
+        uuid.clone(),
+        upload_traffic,
+        download_traffic,
+        traffic_limit,
+        expire_at,
+        state.cfg.sub_url.clone(),
+    );
 
     if raw_flag.is_none() && is_browser_request(&headers, ua_str, profile) {
         let entries = match load_client_entries(&state, &client_id, &uuid, &protocols_val).await {
@@ -1139,6 +1161,17 @@ pub(crate) async fn get_subscription(
                 happ_override = Some(enc);
             }
         }
+        record_srh(
+            &state,
+            Some(client_id),
+            Some(username.clone()),
+            ip.0.clone(),
+            ua_str.to_string(),
+            profile,
+            format,
+            200,
+            hwid_str.clone(),
+        );
         let html = crate::api::sub_page::render_landing_html_with_happ(
             &username,
             &state.cfg.sub_url,
@@ -1369,7 +1402,7 @@ async fn get_info(
     valid_id(&sub_token)?;
     let r = sqlx::query(
         r#"SELECT username, uuid, "trafficLimit", "usedTraffic", "uploadTraffic", "downloadTraffic",
-                  "expireAt", banned, "lastActiveAt", "createdAt", protocols, "subToken"
+                  "expireAt", banned, "restrictionReason", "lastActiveAt", "createdAt", protocols, "subToken"
            FROM "Client" WHERE "subToken" = $1"#,
     )
     .bind(&sub_token)
@@ -1380,12 +1413,19 @@ async fn get_info(
     let limit: i64 = r.try_get("trafficLimit")?;
     let used: i64 = r.try_get("usedTraffic")?;
     let banned: bool = r.try_get("banned")?;
+    let restriction_reason: Option<String> = r.try_get("restrictionReason")?;
+    let expire_at: Option<NaiveDateTime> = r.try_get("expireAt")?;
+    let now = crate::db::now();
+    let expired = expire_at.is_some_and(|e| e <= now);
+    let over_quota = limit > 0 && used >= limit;
+    let restricted = banned || restriction_reason.is_some() || expired || over_quota;
+
     let pct = if limit > 0 {
         ((used as f64 / limit as f64) * 10000.0).round() / 100.0
     } else {
         0.0
     };
-    let online_nodes: i64 = if banned {
+    let online_nodes: i64 = if restricted {
         0
     } else {
         sqlx::query_scalar(
@@ -1395,10 +1435,9 @@ async fn get_info(
         .await?
     };
 
-    let expire_at: Option<NaiveDateTime> = r.try_get("expireAt")?;
     let last_active: Option<NaiveDateTime> = r.try_get("lastActiveAt")?;
     let created_at: NaiveDateTime = r.try_get("createdAt")?;
-    let uuid_val = if banned {
+    let uuid_val = if restricted {
         Value::Null
     } else {
         Value::String(r.try_get::<String, _>("uuid")?)
@@ -1413,6 +1452,9 @@ async fn get_info(
         "downloadTraffic": r.try_get::<i64, _>("downloadTraffic")?,
         "expireAt": expire_at.map(|d| crate::db::ts::format_iso(&d)),
         "banned": banned,
+        "restricted": restricted,
+        "expired": expired,
+        "overQuota": over_quota,
         "lastActiveAt": last_active.map(|d| crate::db::ts::format_iso(&d)),
         "createdAt": crate::db::ts::format_iso(&created_at),
         "protocols": r.try_get::<Value, _>("protocols")?,
@@ -1431,21 +1473,23 @@ async fn get_info(
 async fn regenerate(
     State(state): State<AppState>,
     user: AuthUser,
+    ip: ClientIp,
+    headers: HeaderMap,
     Path(sub_token): Path<String>,
 ) -> AppResult<Json<Value>> {
     user.require_reseller()?;
     valid_id(&sub_token)?;
 
-    let client_reseller: Option<Option<String>> = sqlx::query_scalar(
-        r#"SELECT "resellerId" FROM "Client" WHERE "subToken" = $1"#,
+    let client_row = sqlx::query(
+        r#"SELECT id, "resellerId" FROM "Client" WHERE "subToken" = $1"#,
     )
     .bind(&sub_token)
     .fetch_optional(&state.db)
-    .await?;
+    .await?
+    .ok_or_else(|| AppError::not_found("Client not found"))?;
 
-    let Some(rid_opt) = client_reseller else {
-        return Err(AppError::not_found("Client not found"));
-    };
+    let client_id: String = client_row.try_get("id")?;
+    let rid_opt: Option<String> = client_row.try_get("resellerId")?;
     if let Some(tenant_rid) = user.tenant_scope()? {
         if rid_opt.as_deref() != Some(tenant_rid.as_str()) {
             return Err(AppError::not_found("Client not found"));
@@ -1461,6 +1505,14 @@ async fn regenerate(
         .await?;
 
     state.cache.del_sub_token(&sub_token);
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("REGENERATE_SUB_TOKEN", "client")
+            .user(&user.id)
+            .resource_id(&client_id)
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
     Ok(Json(json!({ "subToken": new_token })))
 }
 
@@ -1507,6 +1559,11 @@ async fn get_happ_encrypted(
 
     let delivery = load_sub_delivery_settings(&state).await;
     let sub_url = format!("{}/api/v1/client/{}/sub?flag=happ", state.cfg.sub_url, sub_token);
+    if let Some(ref pem_q) = q.rsa_pub_pem {
+        if pem_q.trim().len() > MAX_HAPP_PEM_BYTES {
+            return Err(AppError::bad_request("rsaPubPem exceeds maximum allowed length"));
+        }
+    }
     let pem_candidate = q
         .rsa_pub_pem
         .as_deref()
@@ -1612,5 +1669,15 @@ mod tests {
         assert_ne!(k_none, k_rules_ab);
         assert_eq!(k_rules_ab, k_rules_ba);
         assert_ne!(k_rules_ab, k_override);
+    }
+
+    #[test]
+    fn hwid_validation_accepts_expected_and_rejects_malformed() {
+        assert!(is_valid_hwid("a1b2c3d4-e5f6"));
+        assert!(is_valid_hwid("DEVICE_HWID=2026.01"));
+        assert!(!is_valid_hwid("short"));
+        assert!(!is_valid_hwid(&"a".repeat(65)));
+        assert!(!is_valid_hwid("bad hwid with spaces"));
+        assert!(!is_valid_hwid("bad/path/../hwid"));
     }
 }
