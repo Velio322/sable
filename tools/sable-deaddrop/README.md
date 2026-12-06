@@ -2,6 +2,13 @@
 
 Экспериментальный асинхронный TCP-ретранслятор на Rust с транспортом поверх S3-совместимого объектного хранилища (AWS Signature V4), поддержкой раздельных бакетов для входящего и исходящего потоков, шифрованием ChaCha20-Poly1305 AEAD, локальным SOCKS5-интерфейсом и опциональным UDP DNS TXT-уведомителем о новых пакетах.
 
+## Документация и бинарники
+
+- **Подробный гайд для начинающих (Android Termux + VPS + S3):** [`GUIDE_RU.md`](GUIDE_RU.md)
+- **Готовые сборки (GitHub Releases `sable-deaddrop-v0.1.0`):**
+  - Android (arm64 / Termux): `https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-android-arm64`
+  - Linux (x86_64 / VPS): `https://github.com/Velio322/sable/releases/download/sable-deaddrop-v0.1.0/sable-deaddrop-linux-amd64`
+
 ## Архитектура
 
 - **`client`**: поднимает локальный SOCKS5-сервер (RFC 1928, `NO_AUTH`, `CONNECT`), мультиплексирует TCP-потоки в батчи фреймов, шифрует их (`ChaCha20-Poly1305` с AAD `{session_id}:{direction}:{seq}`) и выгружает в бакет `uplink` (или общий бакет). Ответы читает из `downlink` (по умолчанию равен `uplink`).
