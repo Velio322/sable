@@ -3,6 +3,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 import {
   ArrowRight,
+  Bot,
   Check,
   CheckCircle2,
   Cloud,
@@ -11,6 +12,7 @@ import {
   GitBranch,
   Lock,
   Plus,
+  Puzzle,
   QrCode,
   RefreshCw,
   Shield,
@@ -37,9 +39,10 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/hooks/use-toast';
 import { useCopyFeedback } from '@/hooks/use-copy-feedback';
-import { awgApi, getApiErrorMessage, inboundsApi, networkApi, nodesApi } from '@/lib/api';
+import { awgApi, getApiErrorMessage, inboundsApi, networkApi, nodesApi, pluginsApi } from '@/lib/api';
+import { Textarea } from '@/components/ui/textarea';
 import { useUiStore } from '@/lib/store';
-import type { AwgInterface, AwgPeer, CascadeLink, NodeAcmeCert } from '@/types';
+import type { AwgInterface, AwgPeer, CascadeLink, NodeAcmeCert, NodePlugin, NodePluginPreset } from '@/types';
 
 const WARP_PRESET_DOMAINS = [
   'geosite:openai',
@@ -52,7 +55,7 @@ const WARP_PRESET_DOMAINS = [
 export function NetworkLabPage() {
   const qc = useQueryClient();
   const isRu = useUiStore((s) => s.language) === 'ru';
-  const [tab, setTab] = useState<'cascades' | 'warp' | 'awg' | 'acme'>('cascades');
+  const [tab, setTab] = useState<'cascades' | 'warp' | 'awg' | 'acme' | 'plugins'>('cascades');
   const [copiedId, copyText] = useCopyFeedback();
 
   const { data: nodes = [] } = useQuery({
@@ -75,6 +78,80 @@ export function NetworkLabPage() {
     queryKey: ['network-acme'],
     queryFn: () => networkApi.listAcme(),
   });
+  const { data: plugins = [] } = useQuery({
+    queryKey: ['node-plugins'],
+    queryFn: () => pluginsApi.list(),
+  });
+  const { data: pluginPresets = [] } = useQuery({
+    queryKey: ['node-plugin-presets'],
+    queryFn: () => pluginsApi.presets(),
+  });
+
+  // ── Plugins state ───────────────────────────────────────────────
+  const [pluginOpen, setPluginOpen] = useState(false);
+  const [plName, setPlName] = useState('');
+  const [plDesc, setPlDesc] = useState('');
+  const [plNodeId, setPlNodeId] = useState('all');
+  const [plPriority, setPlPriority] = useState('100');
+  const [plPatchJson, setPlPatchJson] = useState('{\n  "dns": {\n    "servers": ["https+local://1.1.1.1/dns-query"]\n  }\n}');
+
+  const createPluginMut = useMutation({
+    mutationFn: async (override?: { name: string; description?: string; configPatch: Record<string, unknown> }) => {
+      const patch = override ? override.configPatch : (JSON.parse(plPatchJson) as Record<string, unknown>);
+      return pluginsApi.create({
+        name: override ? override.name : plName.trim(),
+        description: override ? override.description : plDesc.trim() || null,
+        nodeId: override || plNodeId === 'all' ? null : plNodeId,
+        priority: override ? 100 : Number(plPriority) || 100,
+        configPatch: patch,
+      });
+    },
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['node-plugins'] });
+      setPluginOpen(false);
+      setPlName('');
+      setPlDesc('');
+      toast({ title: isRu ? 'Плагин сохранён и применён' : 'Plugin saved & pushed', variant: 'success' });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка плагина' : 'Plugin error',
+        description: err instanceof Error ? err.message : getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
+  const togglePluginMut = useMutation({
+    mutationFn: (pl: NodePlugin) => pluginsApi.update(pl.id, { enabled: !pl.enabled }),
+    onSuccess: () => qc.invalidateQueries({ queryKey: ['node-plugins'] }),
+  });
+
+  const deletePluginMut = useMutation({
+    mutationFn: (id: string) => pluginsApi.delete(id),
+    onSuccess: () => {
+      qc.invalidateQueries({ queryKey: ['node-plugins'] });
+      toast({ title: isRu ? 'Плагин удалён' : 'Plugin deleted', variant: 'success' });
+    },
+  });
+
+  const mcpSnippet = useMemo(
+    () =>
+      JSON.stringify(
+        {
+          mcpServers: {
+            'sable-panel': {
+              url: `${window.location.origin}/api/mcp`,
+              headers: {
+                'x-api-key': 'YOUR_SABLE_API_KEY',
+              },
+            },
+          },
+        },
+        null,
+        2,
+      ),
+    [],
+  );
 
   // ── Cascade state ───────────────────────────────────────────────
   const [cascadeOpen, setCascadeOpen] = useState(false);
@@ -390,6 +467,10 @@ export function NetworkLabPage() {
           <TabsTrigger value="acme" className="gap-1.5">
             <Lock className="h-3.5 w-3.5" />
             <span>Auto-ACME TLS</span>
+          </TabsTrigger>
+          <TabsTrigger value="plugins" className="gap-1.5">
+            <Puzzle className="h-3.5 w-3.5" />
+            <span>{isRu ? 'Плагины и MCP' : 'Plugins & MCP'}</span>
           </TabsTrigger>
         </TabsList>
 
@@ -909,6 +990,120 @@ export function NetworkLabPage() {
             ))}
           </div>
         </TabsContent>
+
+        {/* 5. PLUGINS & MCP */}
+        <TabsContent value="plugins" className="mt-4 space-y-4">
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader className="flex flex-row items-center justify-between gap-2 pb-2">
+                <div>
+                  <CardTitle className="flex items-center gap-2 text-base">
+                    <Puzzle className="h-4 w-4 text-primary" />
+                    <span>{isRu ? 'Плагины Xray конфига' : 'Node Config Plugins'}</span>
+                  </CardTitle>
+                  <CardDescription className="text-xs">
+                    {isRu
+                      ? 'Патчи (dns, routing, fakedns, outbounds), которые накладываются на ноды при каждом пуше конфига.'
+                      : 'JSON merge patches (dns, routing, outbounds, fakedns) composed onto nodes automatically.'}
+                  </CardDescription>
+                </div>
+                <Button size="sm" onClick={() => setPluginOpen(true)}>
+                  <Plus className="h-4 w-4" />
+                  {isRu ? 'Плагин' : 'Custom'}
+                </Button>
+              </CardHeader>
+              <CardContent className="space-y-3">
+                {pluginPresets.length > 0 && (
+                  <div className="flex flex-wrap gap-1.5">
+                    {pluginPresets.map((pr: NodePluginPreset) => (
+                      <Button
+                        key={pr.id}
+                        type="button"
+                        size="sm"
+                        variant="outline"
+                        className="h-7 text-[11px]"
+                        onClick={() =>
+                          createPluginMut.mutate({
+                            name: pr.name,
+                            description: pr.description,
+                            configPatch: pr.configPatch,
+                          })
+                        }
+                      >
+                        + {pr.name}
+                      </Button>
+                    ))}
+                  </div>
+                )}
+
+                {plugins.length === 0 ? (
+                  <p className="text-xs text-muted-foreground">
+                    {isRu ? 'Установленных плагинов пока нет' : 'No plugins installed yet'}
+                  </p>
+                ) : (
+                  <div className="space-y-2">
+                    {plugins.map((pl) => (
+                      <div
+                        key={pl.id}
+                        className="flex items-center justify-between gap-2 rounded-lg border px-2.5 py-2 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5 font-semibold">
+                            <span>{pl.name}</span>
+                            <Badge variant="outline" className="font-mono text-[10px]">
+                              {pl.nodeName || (isRu ? 'Все ноды' : 'Global')}
+                            </Badge>
+                          </div>
+                          {pl.description && (
+                            <div className="text-[11px] text-muted-foreground">{pl.description}</div>
+                          )}
+                        </div>
+                        <div className="flex items-center gap-1">
+                          <Switch checked={pl.enabled} onCheckedChange={() => togglePluginMut.mutate(pl)} />
+                          <Button
+                            size="icon"
+                            variant="ghost"
+                            className="h-7 w-7 text-red-400"
+                            onClick={() => deletePluginMut.mutate(pl.id)}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </Button>
+                        </div>
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader className="pb-2">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Bot className="h-4 w-4 text-emerald-400" />
+                  <span>MCP Server (Claude / Cursor AI)</span>
+                </CardTitle>
+                <CardDescription className="text-xs">
+                  {isRu
+                    ? 'Встроенный JSON-RPC 2.0 MCP-сервер с 10 инструментами управления панелью через API-ключ.'
+                    : 'Built-in JSON-RPC 2.0 Model Context Protocol endpoint exposing 10 live control tools via API key.'}
+                </CardDescription>
+              </CardHeader>
+              <CardContent className="space-y-3 text-xs">
+                <pre className="overflow-auto rounded-lg border bg-muted/40 p-2.5 font-mono text-[11px]">
+                  {mcpSnippet}
+                </pre>
+                <Button
+                  size="sm"
+                  variant="outline"
+                  onClick={() => copyText(mcpSnippet, 'mcp-snippet')}
+                >
+                  {copiedId === 'mcp-snippet' ? <Check className="h-3.5 w-3.5 text-emerald-400" /> : <Copy className="h-3.5 w-3.5" />}
+                  {isRu ? 'Копировать конфиг MCP' : 'Copy MCP Config'}
+                </Button>
+              </CardContent>
+            </Card>
+          </div>
+        </TabsContent>
       </Tabs>
 
       {/* Cascade Dialog */}
@@ -1113,6 +1308,69 @@ export function NetworkLabPage() {
         loading={deleteIfaceMut.isPending}
         onConfirm={() => deleteIfaceTarget && deleteIfaceMut.mutate(deleteIfaceTarget.id)}
       />
+
+      <Dialog open={pluginOpen} onOpenChange={setPluginOpen}>
+        <DialogContent size="lg">
+          <DialogHeader>
+            <DialogTitle>{isRu ? 'Новый плагин конфигурации' : 'New Node Config Plugin'}</DialogTitle>
+          </DialogHeader>
+          <div className="space-y-3">
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label>{isRu ? 'Название' : 'Name'}</Label>
+                <Input value={plName} onChange={(e) => setPlName(e.target.value)} placeholder="Custom DoH" />
+              </div>
+              <div className="space-y-1">
+                <Label>{isRu ? 'Нода' : 'Scope'}</Label>
+                <Select value={plNodeId} onValueChange={setPlNodeId}>
+                  <SelectTrigger>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="all">{isRu ? 'Глобально (все ноды)' : 'Global (All Nodes)'}</SelectItem>
+                    {nodes.map((n) => (
+                      <SelectItem key={n.id} value={n.id}>
+                        {n.name}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <div className="space-y-1">
+                <Label>{isRu ? 'Описание' : 'Description'}</Label>
+                <Input value={plDesc} onChange={(e) => setPlDesc(e.target.value)} />
+              </div>
+              <div className="space-y-1">
+                <Label>{isRu ? 'Приоритет' : 'Priority'}</Label>
+                <Input type="number" value={plPriority} onChange={(e) => setPlPriority(e.target.value)} />
+              </div>
+            </div>
+            <div className="space-y-1">
+              <Label>JSON Config Patch</Label>
+              <Textarea
+                rows={7}
+                className="font-mono text-xs"
+                value={plPatchJson}
+                onChange={(e) => setPlPatchJson(e.target.value)}
+              />
+            </div>
+          </div>
+          <DialogFooter>
+            <Button variant="outline" onClick={() => setPluginOpen(false)}>
+              {isRu ? 'Отмена' : 'Cancel'}
+            </Button>
+            <Button
+              disabled={!plName.trim()}
+              loading={createPluginMut.isPending}
+              onClick={() => createPluginMut.mutate(undefined)}
+            >
+              {isRu ? 'Сохранить' : 'Save'}
+            </Button>
+          </DialogFooter>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

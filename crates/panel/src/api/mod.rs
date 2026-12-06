@@ -12,6 +12,7 @@ pub mod inbounds;
 pub mod infra_billing;
 pub mod install_assets;
 pub mod logs;
+pub mod mcp;
 pub mod middleware;
 pub mod monitoring;
 pub mod network_tools;
@@ -22,6 +23,7 @@ pub mod notifications;
 pub mod openapi;
 pub mod passkeys;
 pub mod plans;
+pub mod plugins;
 pub mod public_config;
 pub mod resellers;
 pub mod routing;
@@ -34,6 +36,7 @@ pub mod static_files;
 pub mod sub;
 pub mod sub_page;
 pub mod templates;
+pub mod tg_bot;
 pub mod tg_oauth;
 pub mod twofa;
 pub mod users;
@@ -105,6 +108,8 @@ pub fn router(state: AppState) -> Router {
         .nest("/squads", squads::router())
         .nest("/network", network_tools::router())
         .nest("/awg", awg::router())
+        .nest("/plugins", plugins::router())
+        .nest("/telegram", tg_bot::router())
         .nest("/logs", logs::router())
         .nest("/inspector", srh::router())
         .nest("/infra-billing", infra_billing::router())
@@ -122,6 +127,7 @@ pub fn router(state: AppState) -> Router {
         .route("/sub/{sub_token}", get(sub::get_subscription))
         .nest("/uploads/branding", branding::uploads_router())
         .nest("/api", openapi::router())
+        .route("/api/mcp", axum::routing::post(mcp::handle_mcp))
         .nest("/api/v1/config-transfer", config_transfer::router(state.clone()))
         .nest("/api/v1", v1);
 

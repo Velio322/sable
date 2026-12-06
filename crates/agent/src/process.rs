@@ -138,6 +138,8 @@ pub struct ProcessManager {
     last_apply_at: Option<String>,
     /// Cores restarted during the last `full_restart` / `heal_restart`.
     last_restarted_cores: Vec<String>,
+    /// Count of automatic rollbacks triggered after failed config applications.
+    rollback_count: u64,
 }
 
 impl ProcessManager {
@@ -180,6 +182,7 @@ impl ProcessManager {
             last_apply_ops: None,
             last_apply_at: None,
             last_restarted_cores: Vec::new(),
+            rollback_count: 0,
         }
     }
 
@@ -462,8 +465,52 @@ impl ProcessManager {
         routing_rules: Vec<RoutingRuleConfig>,
         xray_profile: Option<serde_json::Value>,
     ) -> Result<ApplyOutcome, String> {
-        self.apply_config_inner(inbounds, routing_rules, xray_profile, false, false)
+        let had_snapshot = !self.current_inbounds.is_empty();
+        let prev_inbounds = if had_snapshot {
+            Some(self.current_inbounds.clone())
+        } else {
+            None
+        };
+        let prev_rules = self.current_routing_rules.clone();
+        let prev_profile = self.current_xray_profile.clone();
+
+        match self
+            .apply_config_inner(inbounds, routing_rules, xray_profile, false, false)
             .await
+        {
+            Ok(outcome) => Ok(outcome),
+            Err(err) => {
+                if let Some(rollback_inbounds) = prev_inbounds {
+                    self.logs
+                        .push(
+                            "agent",
+                            "warn",
+                            format!("apply_config failed ({err}); initiating auto-rollback to last known-good config"),
+                        )
+                        .await;
+                    self.rollback_count = self.rollback_count.saturating_add(1);
+                    match self
+                        .apply_config_inner(rollback_inbounds, prev_rules, prev_profile, true, true)
+                        .await
+                    {
+                        Ok(_) => {
+                            self.logs
+                                .push("agent", "info", "Auto-rollback succeeded; restored previous configuration")
+                                .await;
+                            Err(format!("{err} (auto-rolled back to previous working config)"))
+                        }
+                        Err(rb_err) => {
+                            self.logs
+                                .push("agent", "error", format!("Auto-rollback failed: {rb_err}"))
+                                .await;
+                            Err(format!("{err}; auto-rollback also failed: {rb_err}"))
+                        }
+                    }
+                } else {
+                    Err(err)
+                }
+            }
+        }
     }
 
     async fn apply_config_inner(
@@ -1899,6 +1946,7 @@ pub(crate) fn parse_xray_session_id(session_id: &str) -> Option<(String, Option<
                     "ops": self.last_apply_ops,
                     "at": self.last_apply_at.clone(),
                     "restartedCores": self.last_restarted_cores.clone(),
+                    "rollbacks": self.rollback_count,
                 },
                 "capabilities": ["node_control"],
                 "mieru": {
@@ -2268,7 +2316,28 @@ mod apply_tests {
         assert_eq!(cores["reload"]["ops"], 3);
         assert_eq!(cores["reload"]["at"], "2026-11-29T10:00:00Z");
         assert_eq!(cores["reload"]["restartedCores"][0], "xray");
+        assert_eq!(cores["reload"]["rollbacks"], 0);
         assert_eq!(cores["restarts"]["xray"], 1);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[tokio::test]
+    async fn apply_config_auto_rollbacks_snapshot_on_invalid_inbound() {
+        let dir = std::env::temp_dir().join(format!("mypanel3-pm-rb-{}", uuid::Uuid::new_v4()));
+        let cfg = AgentConfig::for_tests(dir.clone());
+        let mut pm = ProcessManager::new(cfg, reqwest::Client::new());
+        let good = ib("good-vless", "VLESS", 443, json!({}));
+        pm.current_inbounds = vec![good.clone()];
+
+        let bad = ib("bad-port", "VLESS", 0, json!({}));
+        let err = pm
+            .apply_config_with_profile(vec![bad], Vec::new(), None)
+            .await
+            .unwrap_err();
+        assert!(err.contains("auto-rolled back"), "got: {err}");
+        assert_eq!(pm.rollback_count, 1);
+        assert_eq!(pm.current_inbounds.len(), 1);
+        assert_eq!(pm.current_inbounds[0].tag, "good-vless");
         let _ = std::fs::remove_dir_all(dir);
     }
 

@@ -236,6 +236,16 @@ pub fn build_openapi() -> OpenApi {
             ("post", op("Nodes", "Provision a new AmneziaWG peer and allocate IP", true, vec![path_param("id", "Interface ID")], true, true)),
         ],
     );
+    add("/api/v1/nodes/{id}/diagnose", vec![("post", op("Nodes", "Run Integrated Node Doctor diagnostics and return health score", true, vec![path_param("id", "Node ID")], false, false))]);
+    add(
+        "/api/v1/plugins",
+        vec![
+            ("get", op("Nodes", "List Node Config Plugins", true, vec![], false, false)),
+            ("post", op("Nodes", "Create Node Config Plugin", true, vec![], true, true)),
+        ],
+    );
+    add("/api/v1/telegram/set-webhook", vec![("post", op("Settings", "Register Telegram Interactive Bot webhook", true, vec![], true, false))]);
+    add("/api/mcp", vec![("post", op("Settings", "Model Context Protocol (MCP) JSON-RPC 2.0 endpoint", true, vec![], true, false))]);
     add(
         "/api/v1/hosts",
         vec![

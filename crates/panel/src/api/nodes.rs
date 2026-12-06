@@ -35,6 +35,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/push-config", post(push_config))
         .route("/{id}/restart", post(restart))
         .route("/{id}/stop", post(stop))
+        .route("/{id}/diagnose", post(diagnose_node))
         .route("/{id}/stats", get(stats))
         .route("/{id}/inbounds", get(node_inbounds))
         .route("/{id}/metrics", get(metrics))
@@ -1296,4 +1297,261 @@ async fn list_core_versions(
         "cores": catalog,
         "nodes": nodes,
     })))
+}
+
+pub(crate) fn compute_doctor_grade(score: u32) -> &'static str {
+    match score {
+        90..=100 => "A",
+        75..=89 => "B",
+        60..=74 => "C",
+        40..=59 => "D",
+        _ => "F",
+    }
+}
+
+pub(crate) async fn run_node_doctor(state: &AppState, node_id: &str) -> AppResult<Value> {
+    valid_id(node_id)?;
+    let node_row = sqlx::query(
+        r#"SELECT id, name, host, status, "apiMode", "lastCheckAt", "lastPingMs",
+                  "cpuUsage", "memUsage", "xrayVersion", "singboxVersion", "naiveVersion",
+                  "mieruVersion", "telemtVersion", "mtlsExpiresAt"
+           FROM "Node" WHERE id = $1"#,
+    )
+    .bind(node_id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Node not found"))?;
+
+    let node_name: String = node_row.try_get("name")?;
+    let node_host: String = node_row.try_get("host")?;
+    let status: NodeStatus = node_row.try_get("status")?;
+    let api_mode: String = node_row
+        .try_get::<Option<String>, _>("apiMode")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "ws".to_string());
+    let last_ping: Option<i32> = node_row.try_get("lastPingMs").ok().flatten();
+    let cpu: Option<f64> = node_row.try_get("cpuUsage").ok().flatten();
+    let mem: Option<f64> = node_row.try_get("memUsage").ok().flatten();
+    let xray_ver: Option<String> = node_row.try_get("xrayVersion").ok().flatten();
+    let sb_ver: Option<String> = node_row.try_get("singboxVersion").ok().flatten();
+    let mtls_exp: Option<NaiveDateTime> = node_row.try_get("mtlsExpiresAt").ok().flatten();
+
+    let inbounds = fetch_inbounds_of_node(&state.db, node_id).await?;
+    let now = crate::db::now();
+    let mut checks: Vec<Value> = Vec::new();
+    let mut score: i32 = 100;
+
+    // 1. Control plane link
+    let ws_connected = state.hub.is_connected(node_id);
+    if status == NodeStatus::Online && (api_mode != "ws" || ws_connected) {
+        checks.push(json!({
+            "id": "control_link",
+            "title": "Control Link",
+            "status": "pass",
+            "detail": format!("ONLINE via {api_mode}{}", last_ping.map(|p| format!(" ({p} ms)")).unwrap_or_default()),
+        }));
+    } else if status == NodeStatus::Online {
+        score -= 15;
+        checks.push(json!({
+            "id": "control_link",
+            "title": "Control Link",
+            "status": "warn",
+            "detail": "Node marked ONLINE in DB but WebSocket hub has no active session.",
+            "recommendation": "Restart mypanel3-agent on the node or check firewall outbound 443/WSS."
+        }));
+    } else {
+        score -= 40;
+        checks.push(json!({
+            "id": "control_link",
+            "title": "Control Link",
+            "status": "fail",
+            "detail": format!("Node status is {status:?}"),
+            "recommendation": "Verify node agent daemon is running (`systemctl status mypanel3-agent`)."
+        }));
+    }
+
+    // 2. Resource headroom
+    let c_val = cpu.unwrap_or(0.0);
+    let m_val = mem.unwrap_or(0.0);
+    if c_val >= 85.0 || m_val >= 85.0 {
+        score -= 15;
+        checks.push(json!({
+            "id": "resources",
+            "title": "CPU & Memory Headroom",
+            "status": "warn",
+            "detail": format!("CPU {c_val:.1}% / RAM {m_val:.1}% (high load)"),
+            "recommendation": "Inspect top processes or offload users to another node."
+        }));
+    } else {
+        checks.push(json!({
+            "id": "resources",
+            "title": "CPU & Memory Headroom",
+            "status": "pass",
+            "detail": format!("CPU {c_val:.1}% / RAM {m_val:.1}%"),
+        }));
+    }
+
+    // 3. mTLS certificate check
+    if let Some(exp) = mtls_exp {
+        let days_left = (exp - now).num_days();
+        if days_left <= 0 {
+            score -= 20;
+            checks.push(json!({
+                "id": "mtls_cert",
+                "title": "Agent mTLS Certificate",
+                "status": "fail",
+                "detail": "Node mTLS certificate has expired.",
+                "recommendation": "Rotate mTLS certificate under Node Details -> mTLS."
+            }));
+        } else if days_left < 14 {
+            score -= 10;
+            checks.push(json!({
+                "id": "mtls_cert",
+                "title": "Agent mTLS Certificate",
+                "status": "warn",
+                "detail": format!("Expires in {days_left} day(s)"),
+                "recommendation": "Rotate mTLS certificate soon."
+            }));
+        } else {
+            checks.push(json!({
+                "id": "mtls_cert",
+                "title": "Agent mTLS Certificate",
+                "status": "pass",
+                "detail": format!("Valid ({days_left} days remaining)"),
+            }));
+        }
+    }
+
+    // 4. Core versions for configured protocols
+    let enabled_inbounds: Vec<&_> = inbounds.iter().filter(|ib| ib.enable).collect();
+    let needs_xray = enabled_inbounds.iter().any(|ib| {
+        matches!(
+            ib.protocol,
+            Protocol::Vless | Protocol::Vmess | Protocol::Trojan | Protocol::Shadowsocks
+        )
+    });
+    let needs_sb = enabled_inbounds.iter().any(|ib| {
+        matches!(
+            ib.protocol,
+            Protocol::Hysteria2 | Protocol::Tuic | Protocol::Anytls | Protocol::Shadowtls
+        )
+    });
+    if (needs_xray && xray_ver.is_none()) || (needs_sb && sb_ver.is_none()) {
+        score -= 15;
+        checks.push(json!({
+            "id": "core_versions",
+            "title": "Proxy Core Binaries",
+            "status": "warn",
+            "detail": format!(
+                "Missing detected core version (xray={}, sing-box={})",
+                xray_ver.as_deref().unwrap_or("missing"),
+                sb_ver.as_deref().unwrap_or("missing")
+            ),
+            "recommendation": "Trigger Core Update on this node to install/sync required binaries."
+        }));
+    } else {
+        checks.push(json!({
+            "id": "core_versions",
+            "title": "Proxy Core Binaries",
+            "status": "pass",
+            "detail": format!(
+                "xray={} · sing-box={}",
+                xray_ver.as_deref().unwrap_or("n/a"),
+                sb_ver.as_deref().unwrap_or("n/a")
+            ),
+        }));
+    }
+
+    // 5. TCP port reachability across up to 8 enabled inbounds
+    let probe_targets: Vec<(String, String, i32)> = enabled_inbounds
+        .iter()
+        .take(8)
+        .map(|ib| (ib.tag.clone(), ib.protocol.as_str().to_string(), ib.port))
+        .collect();
+
+    let port_results: Vec<(String, String, i32, bool, Option<u64>)> = stream::iter(probe_targets)
+        .map(|(tag, proto, port)| {
+            let host = node_host.clone();
+            async move {
+                let target = format!("{host}:{port}");
+                let started = std::time::Instant::now();
+                let res = tokio::time::timeout(
+                    Duration::from_secs(3),
+                    tokio::net::TcpStream::connect(&target),
+                )
+                .await;
+                let ok = matches!(res, Ok(Ok(_)));
+                let rtt = ok.then(|| started.elapsed().as_millis() as u64);
+                (tag, proto, port, ok, rtt)
+            }
+        })
+        .buffer_unordered(4)
+        .collect()
+        .await;
+
+    for (tag, proto, port, ok, rtt) in port_results {
+        let is_udp_only = matches!(proto.as_str(), "HYSTERIA2" | "TUIC");
+        if ok {
+            checks.push(json!({
+                "id": format!("port_{port}"),
+                "title": format!("Inbound {tag} ({proto}:{port})"),
+                "status": "pass",
+                "detail": format!("TCP handshake reachable ({} ms)", rtt.unwrap_or(0)),
+            }));
+        } else if is_udp_only {
+            checks.push(json!({
+                "id": format!("port_{port}"),
+                "title": format!("Inbound {tag} ({proto}:{port})"),
+                "status": "pass",
+                "detail": "UDP/QUIC listener (TCP probe skipped)",
+            }));
+        } else {
+            score -= 10;
+            checks.push(json!({
+                "id": format!("port_{port}"),
+                "title": format!("Inbound {tag} ({proto}:{port})"),
+                "status": "warn",
+                "detail": format!("TCP connect to {node_host}:{port} failed/timed out from control plane."),
+                "recommendation": "Check cloud security group, UFW/nftables, or inbound listener status."
+            }));
+        }
+    }
+
+    let final_score = u32::try_from(score.clamp(0, 100)).unwrap_or(0);
+    let grade = compute_doctor_grade(final_score);
+
+    Ok(json!({
+        "nodeId": node_id,
+        "nodeName": node_name,
+        "host": node_host,
+        "score": final_score,
+        "grade": grade,
+        "checks": checks,
+        "checkedAt": crate::db::ts::format_iso(&now),
+    }))
+}
+
+async fn diagnose_node(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    Ok(Json(run_node_doctor(&state, &id).await?))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_doctor_grade;
+
+    #[test]
+    fn compute_doctor_grade_maps_thresholds() {
+        assert_eq!(compute_doctor_grade(100), "A");
+        assert_eq!(compute_doctor_grade(90), "A");
+        assert_eq!(compute_doctor_grade(75), "B");
+        assert_eq!(compute_doctor_grade(60), "C");
+        assert_eq!(compute_doctor_grade(40), "D");
+        assert_eq!(compute_doctor_grade(10), "F");
+    }
 }

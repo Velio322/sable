@@ -119,7 +119,9 @@ pub fn check_api_key_permissions(
     }
     let is_read = matches!(*method, Method::GET | Method::HEAD | Method::OPTIONS);
     let resource = path
-        .trim_start_matches("/api/v1/")
+        .strip_prefix("/api/v1/")
+        .or_else(|| path.strip_prefix("/api/"))
+        .unwrap_or(path)
         .split('/')
         .next()
         .unwrap_or("")

@@ -367,8 +367,29 @@ pub async fn build_xray_profile(
     let Some(r) = row else {
         return Ok(None);
     };
-    let prof: Option<Value> = r.try_get("xrayProfile").ok().flatten();
-    Ok(prof.filter(|v| v.is_object() && !v.as_object().is_some_and(|m| m.is_empty())))
+    let mut prof: Value = r
+        .try_get::<Option<Value>, _>("xrayProfile")
+        .ok()
+        .flatten()
+        .filter(Value::is_object)
+        .unwrap_or_else(|| Value::Object(Map::new()));
+
+    if let Ok(plugins) = sqlx::query_scalar::<_, Value>(
+        r#"SELECT "configPatch"
+           FROM "NodePlugin"
+           WHERE enabled = true AND ("nodeId" IS NULL OR "nodeId" = $1)
+           ORDER BY priority ASC, "createdAt" ASC"#,
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await
+    {
+        for patch in plugins {
+            crate::api::plugins::deep_merge_xray_profile(&mut prof, &patch);
+        }
+    }
+
+    Ok((!prof.as_object().is_some_and(|m| m.is_empty())).then_some(prof))
 }
 
 pub async fn build_routing_rules(

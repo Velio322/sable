@@ -29,9 +29,12 @@ import type {
   InternalSquad,
   LoginResult,
   NodeAcmeCert,
+  NodeDoctorReport,
   NodeItem,
   NodeLogEntry,
   NodeMonitoringMetrics,
+  NodePlugin,
+  NodePluginPreset,
   NotificationItem,
   PasskeyCredential,
   Plan,
@@ -725,6 +728,10 @@ export const nodesApi = {
       ip: payload.ip,
     });
   },
+  diagnose: async (id: string): Promise<NodeDoctorReport> => {
+    const { data } = await api.post<NodeDoctorReport>(`/nodes/${id}/diagnose`);
+    return data;
+  },
 };
 
 export const inboundsApi = {
@@ -1214,6 +1221,14 @@ export const settingsApi = {
     const { data } = await api.post('/settings/telegram/test');
     return data;
   },
+  setTelegramWebhook: async (webhookUrl?: string): Promise<{
+    success: boolean;
+    webhookUrl?: string;
+    error?: string;
+  }> => {
+    const { data } = await api.post('/telegram/set-webhook', { webhookUrl });
+    return data;
+  },
 };
 
 export const backupApi = {
@@ -1503,5 +1518,43 @@ export const awgApi = {
   },
   deletePeer: async (peerId: string): Promise<void> => {
     await api.delete(`/awg/peers/${peerId}`);
+  },
+};
+
+export const pluginsApi = {
+  list: async (): Promise<NodePlugin[]> => {
+    const { data } = await api.get<NodePlugin[]>('/plugins');
+    return Array.isArray(data) ? data : [];
+  },
+  presets: async (): Promise<NodePluginPreset[]> => {
+    const { data } = await api.get<NodePluginPreset[]>('/plugins/presets');
+    return Array.isArray(data) ? data : [];
+  },
+  create: async (payload: {
+    name: string;
+    description?: string | null;
+    nodeId?: string | null;
+    priority?: number;
+    enabled?: boolean;
+    configPatch: Record<string, unknown>;
+  }): Promise<NodePlugin> => {
+    const { data } = await api.post<NodePlugin>('/plugins', payload);
+    return data;
+  },
+  update: async (
+    id: string,
+    payload: {
+      name?: string;
+      description?: string | null;
+      nodeId?: string | null;
+      priority?: number;
+      enabled?: boolean;
+      configPatch?: Record<string, unknown>;
+    },
+  ): Promise<void> => {
+    await api.put(`/plugins/${id}`, payload);
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/plugins/${id}`);
   },
 };

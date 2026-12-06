@@ -20,6 +20,7 @@ import {
   Shield,
   Signal,
   Square,
+  Stethoscope,
   Terminal,
   Trash2,
   UploadCloud,
@@ -56,7 +57,7 @@ import { PROTOCOL_COLORS, cn, formatBps, formatBytes, formatDateTime } from '@/l
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
-import type { Protocol } from '@/types';
+import type { NodeDoctorReport, Protocol } from '@/types';
 import { useCopyFeedback } from '@/hooks/use-copy-feedback';
 import { useTelemetryStream } from '@/hooks/use-telemetry-stream';
 
@@ -68,6 +69,7 @@ const VALID_TABS = new Set([
   'updates',
   'logs',
   'sessions',
+  'doctor',
 ]);
 
 export function NodeDetailPage() {
@@ -93,6 +95,26 @@ export function NodeDetailPage() {
   const [targetVersions, setTargetVersions] = useState<Record<string, string>>({});
   const [updatingCore, setUpdatingCore] = useState<string | null>(null);
   const [checkingUpdates, setCheckingUpdates] = useState(false);
+  const [doctorReport, setDoctorReport] = useState<NodeDoctorReport | null>(null);
+
+  const doctorMut = useMutation({
+    mutationFn: () => nodesApi.diagnose(id),
+    onSuccess: (report) => {
+      setDoctorReport(report);
+      toast({
+        title: isRu
+          ? `Node Doctor: оценка ${report.grade} (${report.score}/100)`
+          : `Node Doctor: Grade ${report.grade} (${report.score}/100)`,
+        variant: report.score >= 75 ? 'success' : 'destructive',
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка диагностики' : 'Diagnostics failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
   const [copiedUpgradeCmd, copyUpgradeCmd] = useCopyFeedback(1400);
   const [pinnedOnly, setPinnedOnly] = useState(false);
   const [clientSearch, setClientSearch] = useState('');
@@ -661,6 +683,10 @@ export function NodeDetailPage() {
           <TabsTrigger value="logs">{isRu ? 'Логи' : 'Live Logs'}</TabsTrigger>
           <TabsTrigger value="sessions">
             {isRu ? `Сессии (${sessions.length})` : `Active Sessions (${sessions.length})`}
+          </TabsTrigger>
+          <TabsTrigger value="doctor" className="gap-1.5">
+            <Stethoscope className="h-3.5 w-3.5" />
+            <span>Node Doctor</span>
           </TabsTrigger>
         </TabsList>
 
@@ -1360,6 +1386,77 @@ export function NodeDetailPage() {
                     </tbody>
                   </table>
                 </div>
+              )}
+            </CardContent>
+          </Card>
+        </TabsContent>
+
+        <TabsContent value="doctor" className="space-y-4">
+          <Card>
+            <CardHeader className="flex flex-row flex-wrap items-center justify-between gap-3">
+              <div className="space-y-1">
+                <CardTitle className="flex items-center gap-2 text-base">
+                  <Stethoscope className="h-4 w-4 text-primary" />
+                  <span>{isRu ? 'Интегрированная диагностика ноды (Node Doctor)' : 'Integrated Node Doctor'}</span>
+                  {doctorReport && (
+                    <Badge
+                      variant={
+                        doctorReport.score >= 90
+                          ? 'success'
+                          : doctorReport.score >= 60
+                            ? 'warning'
+                            : 'destructive'
+                      }
+                      className="font-mono text-xs"
+                    >
+                      Grade {doctorReport.grade} · {doctorReport.score}/100
+                    </Badge>
+                  )}
+                </CardTitle>
+              </div>
+              <Button
+                size="sm"
+                loading={doctorMut.isPending}
+                onClick={() => doctorMut.mutate()}
+              >
+                <Stethoscope className="h-4 w-4" />
+                {isRu ? 'Запустить диагностику' : 'Run Node Doctor'}
+              </Button>
+            </CardHeader>
+            <CardContent className="space-y-2.5">
+              {!doctorReport ? (
+                <p className="text-xs text-muted-foreground">
+                  {isRu
+                    ? 'Проверяет контрольный канал WSS/Pull, загрузку CPU/RAM, срок mTLS сертификата, версии ядер и доступность TCP-портов инбаундов.'
+                    : 'Checks control plane connectivity, CPU/RAM headroom, mTLS cert expiry, core binaries, and inbound TCP port reachability.'}
+                </p>
+              ) : (
+                doctorReport.checks.map((chk) => (
+                  <div
+                    key={chk.id}
+                    className="flex flex-wrap items-start justify-between gap-2 rounded-lg border px-3 py-2 text-xs"
+                  >
+                    <div className="space-y-0.5">
+                      <div className="font-semibold">{chk.title}</div>
+                      <div className="text-muted-foreground">{chk.detail}</div>
+                      {chk.recommendation && (
+                        <div className="text-amber-500">💡 {chk.recommendation}</div>
+                      )}
+                    </div>
+                    <Badge
+                      variant={
+                        chk.status === 'pass'
+                          ? 'success'
+                          : chk.status === 'warn'
+                            ? 'warning'
+                            : 'destructive'
+                      }
+                      className="uppercase text-[10px]"
+                    >
+                      {chk.status}
+                    </Badge>
+                  </div>
+                ))
               )}
             </CardContent>
           </Card>

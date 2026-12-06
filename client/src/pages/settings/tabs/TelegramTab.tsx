@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Send } from 'lucide-react';
+import { Send, Webhook } from 'lucide-react';
 import { getApiErrorMessage, settingsApi } from '@/lib/api';
 import { toast } from '@/hooks/use-toast';
 import { useTranslation } from '@/lib/i18n';
@@ -28,6 +28,35 @@ export function SettingsTelegramTab({
   const isRu = language === 'ru';
   const isSuperAdmin = useAuthStore((s) => s.user?.role === 'SUPER_ADMIN');
   const [testingTg, setTestingTg] = useState(false);
+  const [settingWebhook, setSettingWebhook] = useState(false);
+
+  const handleSetWebhook = async () => {
+    setSettingWebhook(true);
+    try {
+      const res = await settingsApi.setTelegramWebhook();
+      if (res.success) {
+        toast({
+          title: isRu ? 'Webhook бота зарегистрирован' : 'Interactive Bot Webhook registered',
+          description: res.webhookUrl,
+          variant: 'success',
+        });
+      } else {
+        toast({
+          title: isRu ? 'Не удалось зарегистрировать webhook' : 'Webhook setup failed',
+          description: res.error,
+          variant: 'destructive',
+        });
+      }
+    } catch (err) {
+      toast({
+        title: isRu ? 'Ошибка webhook' : 'Webhook error',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    } finally {
+      setSettingWebhook(false);
+    }
+  };
 
   const handleTestTelegram = async () => {
     setTestingTg(true);
@@ -103,8 +132,30 @@ export function SettingsTelegramTab({
                   />
                 </div>
               </div>
+              <div className="rounded-lg border border-border/70 bg-muted/30 p-3 text-xs text-muted-foreground space-y-1">
+                <div className="font-semibold text-foreground">
+                  {isRu ? 'Интерактивный бот (Webhook):' : 'Interactive Bot Commands (via Webhook):'}
+                </div>
+                <div className="font-mono text-[11px]">
+                  Admin: /status · /nodes · /client &lt;user&gt; · /extend &lt;user&gt; &lt;days&gt; · /ban · /unban · /kick
+                </div>
+                <div className="font-mono text-[11px]">
+                  User: /my · /sub
+                </div>
+              </div>
+
               {isSuperAdmin && (
                 <div className="flex flex-wrap justify-end gap-2">
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={handleSetWebhook}
+                    loading={settingWebhook}
+                    disabled={saving}
+                  >
+                    <Webhook className="h-4 w-4" />
+                    {isRu ? 'Активировать Webhook бота' : 'Register Bot Webhook'}
+                  </Button>
                   <Button
                     type="button"
                     variant="outline"

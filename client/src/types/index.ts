@@ -874,3 +874,41 @@ export interface SniScanResponse {
   results: SniScanEntry[];
   recommended?: SniScanEntry | null;
 }
+
+export interface NodePlugin {
+  id: string;
+  name: string;
+  description?: string | null;
+  nodeId?: string | null;
+  nodeName?: string | null;
+  priority: number;
+  enabled: boolean;
+  configPatch: Record<string, unknown>;
+  createdAt: string;
+  updatedAt?: string;
+}
+
+export interface NodePluginPreset {
+  id: string;
+  name: string;
+  description: string;
+  configPatch: Record<string, unknown>;
+}
+
+export interface NodeDoctorCheck {
+  id: string;
+  title: string;
+  status: 'pass' | 'warn' | 'fail';
+  detail: string;
+  recommendation?: string;
+}
+
+export interface NodeDoctorReport {
+  nodeId: string;
+  nodeName: string;
+  host: string;
+  score: number;
+  grade: 'A' | 'B' | 'C' | 'D' | 'F';
+  checks: NodeDoctorCheck[];
+  checkedAt: string;
+}
