@@ -11,6 +11,7 @@ import {
   Layers,
   Network,
   Receipt,
+  RefreshCw,
   Search,
   Server,
   Settings,
@@ -23,9 +24,10 @@ import {
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from '@/components/ui/dialog';
 import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
-import { clientsApi, inboundsApi, nodesApi } from '@/lib/api';
+import { toast } from '@/hooks/use-toast';
+import { clientsApi, getApiErrorMessage, inboundsApi, nodesApi, probesApi } from '@/lib/api';
 import { useTranslation } from '@/lib/i18n';
-import { useAuthStore, useUiStore } from '@/lib/store';
+import { useAuthStore, usePublicConfigStore, useUiStore } from '@/lib/store';
 import { cn } from '@/lib/core-utils';
 import type { Client, Inbound, NodeItem, UserRole } from '@/types';
 
@@ -36,20 +38,23 @@ interface PaletteEntry {
   subtitle?: string;
   icon: React.ComponentType<{ className?: string }>;
   onSelect: () => void;
+  extraActions?: Array<{ label: string; onClick: (e: React.MouseEvent) => void }>;
 }
 
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
   onOpenCopilot?: () => void;
+  onOpenTriage?: (clientId: string) => void;
 }
 
 const ADMIN_ROLES: UserRole[] = ['SUPER_ADMIN', 'ADMIN'];
 
-export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPaletteProps) {
+export function CommandPalette({ open, onOpenChange, onOpenCopilot, onOpenTriage }: CommandPaletteProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
+  const subUrlBase = usePublicConfigStore((s) => s.config?.subUrl);
   const toggleTheme = useUiStore((s) => s.toggleTheme);
   const toggleDensity = useUiStore((s) => s.toggleDensity);
   const toggleSidebarCollapsed = useUiStore((s) => s.toggleSidebarCollapsed);
@@ -169,6 +174,51 @@ export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPal
             },
           ]
         : []),
+      ...(isAdmin
+        ? [
+            {
+              id: 'a-ru-check',
+              group: 'actions' as const,
+              title: language === 'ru' ? 'RU-проверка доступности нод' : 'RU Reachability Check (All Nodes)',
+              icon: RefreshCw,
+              onSelect: () => {
+                onOpenChange(false);
+                toast({ title: language === 'ru' ? 'Запущена проверка нод из РФ…' : 'Running RU reachability check…' });
+                probesApi
+                  .ruCheck()
+                  .then((res) => {
+                    toast({
+                      title: language === 'ru' ? 'RU-проверка завершена' : 'RU check completed',
+                      description: res.nodes.map((n) => `${n.nodeName}: ${n.okCount}/${n.totalCount} (${n.verdict})`).join(' · '),
+                    });
+                  })
+                  .catch((err) => {
+                    toast({ title: language === 'ru' ? 'Ошибка RU-проверки' : 'RU check failed', description: getApiErrorMessage(err), variant: 'destructive' });
+                  });
+              },
+            },
+            {
+              id: 'a-relays',
+              group: 'actions' as const,
+              title: language === 'ru' ? 'SNI Релеи и мультихоп' : 'Open SNI Relays',
+              icon: Waypoints,
+              onSelect: () => {
+                navigate('/network?tab=relays');
+                onOpenChange(false);
+              },
+            },
+            {
+              id: 'a-dpi-matrix',
+              group: 'actions' as const,
+              title: language === 'ru' ? 'Матрица блокировок DPI' : 'Open DPI Probe Matrix',
+              icon: Shield,
+              onSelect: () => {
+                navigate('/network?tab=probes');
+                onOpenChange(false);
+              },
+            },
+          ]
+        : []),
       {
         id: 'a-theme',
         group: 'actions',
@@ -252,6 +302,33 @@ export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPal
           navigate(`/clients/${c.id}/traffic`);
           onOpenChange(false);
         },
+        extraActions: [
+          ...(onOpenTriage
+            ? [
+                {
+                  label: 'Triage',
+                  onClick: (e: React.MouseEvent) => {
+                    e.stopPropagation();
+                    onOpenTriage(c.id);
+                    onOpenChange(false);
+                  },
+                },
+              ]
+            : []),
+          {
+            label: 'Copy Sub',
+            onClick: (e: React.MouseEvent) => {
+              e.stopPropagation();
+              const base = (subUrlBase || window.location.origin).replace(/\/$/, '');
+              const url = `${base}/sub/${c.subToken}`;
+              navigator.clipboard
+                .writeText(url)
+                .then(() => toast({ title: language === 'ru' ? 'Подписка скопирована' : 'Subscription URL copied' }))
+                .catch(() => toast({ title: url }));
+              onOpenChange(false);
+            },
+          },
+        ],
       })),
       ...nodes.map((n) => ({
         id: `n-${n.id}`,
@@ -323,13 +400,20 @@ export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPal
                 const Icon = entry.icon;
                 const active = idx === selectedIndex;
                 return (
-                  <button
+                  <div
                     key={entry.id}
-                    type="button"
+                    role="button"
+                    tabIndex={0}
                     onClick={entry.onSelect}
+                    onKeyDown={(e) => {
+                      if (e.key === 'Enter' || e.key === ' ') {
+                        e.preventDefault();
+                        entry.onSelect();
+                      }
+                    }}
                     onMouseEnter={() => setSelectedIndex(idx)}
                     className={cn(
-                      'flex w-full items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors',
+                      'flex w-full cursor-pointer items-center justify-between rounded-lg px-3 py-2 text-left text-sm transition-colors',
                       active ? 'bg-accent text-accent-foreground' : 'hover:bg-accent/50',
                     )}
                   >
@@ -342,13 +426,23 @@ export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPal
                         )}
                       </div>
                     </div>
-                    <div className="flex items-center gap-2 shrink-0">
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      {entry.extraActions?.map((act) => (
+                        <button
+                          key={act.label}
+                          type="button"
+                          onClick={act.onClick}
+                          className="rounded border border-border/70 bg-background/80 px-1.5 py-0.5 text-[10px] font-medium text-foreground hover:border-primary/60 hover:text-primary"
+                        >
+                          {act.label}
+                        </button>
+                      ))}
                       <Badge variant="outline" className="text-[10px] uppercase">
                         {entry.group}
                       </Badge>
                       <ArrowRight className="h-3.5 w-3.5 text-muted-foreground" />
                     </div>
-                  </button>
+                  </div>
                 );
               })}
             </div>

@@ -53,6 +53,7 @@ interface ClientRowProps {
   onResetTraffic: () => void;
   onToggleBan: () => void;
   onDelete: () => void;
+  onOpenTriage?: () => void;
 }
 
 export function ClientRow({
@@ -71,6 +72,7 @@ export function ClientRow({
   onResetTraffic,
   onToggleBan,
   onDelete,
+  onOpenTriage,
 }: ClientRowProps) {
   const { t } = useTranslation();
   const timezone = useUiStore((s) => s.timezone);
@@ -264,6 +266,12 @@ export function ClientRow({
                 <span>{isRu ? '+50 ГБ трафика' : '+50 GB traffic'}</span>
               </DropdownMenuItem>
               <DropdownMenuSeparator />
+              {onOpenTriage && (
+                <DropdownMenuItem onClick={onOpenTriage}>
+                  <Activity className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{isRu ? 'Триаж' : 'Triage'}</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={onEditNodes}>
                 <Server className="h-3.5 w-3.5 text-primary" />
                 <span>{t('clients.bindNodesAction')}</span>

@@ -9,7 +9,7 @@ use bulk::{
     bulk_action, bulk_ban, bulk_delete, delete_device, import_clients, import_csv, list_devices,
     migrate_clients, reset_devices,
 };
-use diagnostics::subscription_diagnostics;
+use diagnostics::{client_triage, subscription_diagnostics};
 use exports::{
     export_openclash, export_passwall, export_singbox, export_ssr, export_uci, get_links,
 };
@@ -66,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/export/ssr", get(export_ssr))
         .route("/{id}/links", get(get_links))
         .route("/{id}/subscription-diagnostics", get(subscription_diagnostics))
+        .route("/{id}/triage", get(client_triage))
         .route("/{id}/sub-xray", post(crate::api::sub::sub_xray_client))
 }
 

@@ -304,6 +304,24 @@ export function ProbesTabSection({ nodes }: { nodes: NodeItem[] }) {
     },
   });
 
+  const ruCheckMut = useMutation({
+    mutationFn: () => probesApi.ruCheck(),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['probe-matrix'] });
+      qc.invalidateQueries({ queryKey: ['probe-node-health'] });
+      toast({
+        title: isRu ? 'RU-проверка завершена' : 'RU reachability check done',
+        description: res.nodes.map((n) => `${n.nodeName}: ${n.okCount}/${n.totalCount}`).join(' · '),
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка RU-проверки' : 'RU check failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
   return (
     <div className="space-y-4">
       <Card>
@@ -314,6 +332,15 @@ export function ProbesTabSection({ nodes }: { nodes: NodeItem[] }) {
               <span>Distributed sable-probe Mesh</span>
             </span>
             <div className="flex gap-2">
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={ruCheckMut.isPending}
+                onClick={() => ruCheckMut.mutate()}
+              >
+                <Activity className={`mr-1 h-3.5 w-3.5 text-sky-400 ${ruCheckMut.isPending ? 'animate-pulse' : ''}`} />
+                {isRu ? 'RU Check All' : 'RU Check All'}
+              </Button>
               <Button
                 size="sm"
                 variant="outline"

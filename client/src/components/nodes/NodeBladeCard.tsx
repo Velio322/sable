@@ -39,10 +39,12 @@ interface NodeBladeCardProps {
   isRu: boolean;
   language: Language;
   busyAction: string | null;
+  ruHealth?: { okCount: number; blockedCount: number; totalCount: number; verdict: string };
   onAction: (id: string, action: 'check' | 'push' | 'restart' | 'delete') => void;
   onEdit: (node: NodeItem) => void;
   onOpenInstall: (node: NodeItem) => void;
   onOpenLogs?: (node: NodeItem) => void;
+  onRuCheck?: (nodeId: string) => void;
 }
 
 function statusTheme(status: NodeStatus) {
@@ -85,10 +87,12 @@ export function NodeBladeCard({
   node,
   isRu,
   busyAction,
+  ruHealth,
   onAction,
   onEdit,
   onOpenInstall,
   onOpenLogs,
+  onRuCheck,
 }: Omit<NodeBladeCardProps, 'language'>) {
   const [copiedHost, copyHost] = useCopyFeedback(1400);
 
@@ -183,6 +187,12 @@ export function NodeBladeCard({
                 <RefreshCw className="h-3.5 w-3.5" />
                 <span>{isRu ? 'Рестарт ядер' : 'Restart Cores'}</span>
               </DropdownMenuItem>
+              {onRuCheck && (
+                <DropdownMenuItem onClick={() => onRuCheck(node.id)}>
+                  <Activity className="h-3.5 w-3.5 text-sky-400" />
+                  <span>{isRu ? 'Проверить из РФ' : 'RU Reachability Check'}</span>
+                </DropdownMenuItem>
+              )}
               {onOpenLogs && (
                 <DropdownMenuItem onClick={() => onOpenLogs(node)}>
                   <Terminal className="h-3.5 w-3.5" />
@@ -260,6 +270,22 @@ export function NodeBladeCard({
           <HardDrive className="h-3 w-3 shrink-0" />
           {node.memUsage != null ? `${node.memUsage.toFixed(1)}%` : '—'}
         </span>
+
+        {ruHealth && ruHealth.totalCount > 0 && (
+          <span
+            className={cn(
+              'inline-flex items-center gap-1 rounded border px-1.5 py-0.5 font-mono text-[11px] font-medium tabular-nums',
+              ruHealth.verdict === 'OK'
+                ? 'border-emerald-500/40 bg-emerald-500/10 text-emerald-500'
+                : ruHealth.verdict === 'BLOCKED'
+                  ? 'border-red-500/40 bg-red-500/10 text-red-500'
+                  : 'border-amber-500/40 bg-amber-500/10 text-amber-500',
+            )}
+            title={isRu ? 'Доступность ноды из РФ' : 'RU reachability'}
+          >
+            RU {ruHealth.okCount}/{ruHealth.totalCount}
+          </span>
+        )}
 
         {hasUptime && (
           <span

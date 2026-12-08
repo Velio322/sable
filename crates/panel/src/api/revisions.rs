@@ -174,21 +174,96 @@ async fn list_revisions(
 fn compute_line_diff(before: &str, after: &str) -> Vec<Value> {
     let a_lines: Vec<&str> = before.lines().collect();
     let b_lines: Vec<&str> = after.lines().collect();
-    let a_set: HashSet<&str> = a_lines.iter().copied().collect();
-    let b_set: HashSet<&str> = b_lines.iter().copied().collect();
+    let n = a_lines.len();
+    let m = b_lines.len();
 
-    let mut diff = Vec::new();
-    for line in &a_lines {
-        if !b_set.contains(line) {
-            diff.push(json!({ "kind": "removed", "line": line }));
+    // Guard DP memory on unusually large snapshots (> 1400 lines on either side)
+    if n > 1400 || m > 1400 {
+        let b_set: HashSet<&str> = b_lines.iter().copied().collect();
+        let a_set: HashSet<&str> = a_lines.iter().copied().collect();
+        let mut diff = Vec::new();
+        for (idx, line) in a_lines.iter().enumerate() {
+            if !b_set.contains(line) {
+                diff.push(json!({ "kind": "removed", "oldLine": idx + 1, "newLine": Value::Null, "line": line }));
+            }
+        }
+        for (idx, line) in b_lines.iter().enumerate() {
+            if !a_set.contains(line) {
+                diff.push(json!({ "kind": "added", "oldLine": Value::Null, "newLine": idx + 1, "line": line }));
+            }
+        }
+        return diff;
+    }
+
+    // Standard bottom-up LCS DP
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in (0..n).rev() {
+        for j in (0..m).rev() {
+            dp[i][j] = if a_lines[i] == b_lines[j] {
+                dp[i + 1][j + 1] + 1
+            } else {
+                dp[i + 1][j].max(dp[i][j + 1])
+            };
         }
     }
-    for line in &b_lines {
-        if !a_set.contains(line) {
-            diff.push(json!({ "kind": "added", "line": line }));
+
+    #[derive(Clone)]
+    struct RawOp<'a> {
+        kind: &'static str,
+        old_line: Option<usize>,
+        new_line: Option<usize>,
+        line: &'a str,
+    }
+
+    let mut ops: Vec<RawOp<'_>> = Vec::with_capacity(n + m);
+    let (mut i, mut j) = (0usize, 0usize);
+    while i < n && j < m {
+        if a_lines[i] == b_lines[j] {
+            ops.push(RawOp { kind: "context", old_line: Some(i + 1), new_line: Some(j + 1), line: a_lines[i] });
+            i += 1;
+            j += 1;
+        } else if dp[i + 1][j] >= dp[i][j + 1] {
+            ops.push(RawOp { kind: "removed", old_line: Some(i + 1), new_line: None, line: a_lines[i] });
+            i += 1;
+        } else {
+            ops.push(RawOp { kind: "added", old_line: None, new_line: Some(j + 1), line: b_lines[j] });
+            j += 1;
         }
     }
-    diff
+    while i < n {
+        ops.push(RawOp { kind: "removed", old_line: Some(i + 1), new_line: None, line: a_lines[i] });
+        i += 1;
+    }
+    while j < m {
+        ops.push(RawOp { kind: "added", old_line: None, new_line: Some(j + 1), line: b_lines[j] });
+        j += 1;
+    }
+
+    // Keep only changed lines and +/- 3 lines of context around each change
+    let total = ops.len();
+    let mut keep = vec![false; total];
+    for (idx, op) in ops.iter().enumerate() {
+        if op.kind != "context" {
+            let start = idx.saturating_sub(3);
+            let end = (idx + 3).min(total.saturating_sub(1));
+            for slot in &mut keep[start..=end] {
+                *slot = true;
+            }
+        }
+    }
+
+    ops.into_iter()
+        .enumerate()
+        .filter(|(idx, _)| keep[*idx])
+        .map(|(_, op)| {
+            json!({
+                "kind": op.kind,
+                "oldLine": op.old_line,
+                "newLine": op.new_line,
+                "line": op.line,
+            })
+        })
+        .collect()
 }
 
 async fn get_revision_diff(
@@ -488,4 +563,20 @@ async fn canary_apply(
         "rolledBackTo": rolled_back_to,
         "tests": tests,
     })))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::compute_line_diff;
+    use serde_json::json;
+
+    #[test]
+    fn ordered_lcs_diff_includes_context_and_line_numbers() {
+        let before = "line1\nline2\nport: 443\nline4\nline5";
+        let after = "line1\nline2\nport: 8443\nline4\nline5";
+        let diff = compute_line_diff(before, after);
+        assert!(diff.iter().any(|d| d["kind"] == "context" && d["line"] == "line2" && d["oldLine"] == json!(2) && d["newLine"] == json!(2)));
+        assert!(diff.iter().any(|d| d["kind"] == "removed" && d["line"] == "port: 443" && d["oldLine"] == json!(3)));
+        assert!(diff.iter().any(|d| d["kind"] == "added" && d["line"] == "port: 8443" && d["newLine"] == json!(3)));
+    }
 }

@@ -43,6 +43,8 @@ pub(crate) struct SubQuery {
     flag: Option<String>,
     #[serde(default)]
     format: Option<String>,
+    #[serde(default)]
+    isp: Option<String>,
 }
 
 fn plain_err(status: StatusCode, msg: &str) -> Response {
@@ -99,6 +101,7 @@ fn build_sub_cache_key(
     override_format: Option<SubFormat>,
     template_id: Option<&str>,
     external_squad_id: Option<&str>,
+    isp_hint: Option<&str>,
 ) -> String {
     let rules = if matched_rule_ids.is_empty() {
         "none".to_string()
@@ -118,7 +121,12 @@ fn build_sub_cache_key(
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .unwrap_or("none");
-    format!("sub:{sub_token}:{format:?}:{profile:?}:srr={rules}:fmt={ofmt}:tpl={tpl}:esq={esq}")
+    let isp = isp_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase())
+        .unwrap_or_else(|| "none".to_string());
+    format!("sub:{sub_token}:{format:?}:{profile:?}:srr={rules}:fmt={ofmt}:tpl={tpl}:esq={esq}:isp={isp}")
 }
 
 fn compute_sub_etag(body: &str, content_type: &str) -> String {
@@ -735,13 +743,48 @@ fn node_grace_cutoff() -> NaiveDateTime {
     crate::db::now() - NODE_ONLINE_GRACE
 }
 
+pub(crate) fn sort_overrides_for_blocked_node(
+    overrides: &mut [HostOverrideConfig],
+    node_host: &str,
+    pref_tags: &[String],
+) {
+    let node_host_clean = node_host.trim().to_ascii_lowercase();
+    overrides.sort_by_key(|h| {
+        let tag_match = h.tags.iter().any(|t| {
+            t.eq_ignore_ascii_case("relay")
+                || t.eq_ignore_ascii_case("via")
+                || pref_tags.iter().any(|pt| pt.eq_ignore_ascii_case(t))
+        });
+        let remark_match = h
+            .remark
+            .as_deref()
+            .map(|r| {
+                let low = r.to_ascii_lowercase();
+                low.contains("via ") || low.contains("relay")
+            })
+            .unwrap_or(false);
+        let addr_differs = h
+            .address
+            .as_deref()
+            .map(str::trim)
+            .filter(|a| !a.is_empty())
+            .is_some_and(|a| !a.eq_ignore_ascii_case(&node_host_clean));
+
+        if tag_match || remark_match || addr_differs {
+            0
+        } else {
+            1
+        }
+    });
+}
+
 pub(crate) async fn load_client_entries(
     state: &AppState,
     client_id: &str,
     uuid: &str,
     protocols_val: &Value,
 ) -> AppResult<Vec<SubEntry>> {
-    load_client_entries_with_host_tags(state, client_id, uuid, protocols_val, &[]).await
+    load_client_entries_with_options(state, client_id, uuid, protocols_val, &[], None).await
 }
 
 pub(crate) async fn load_client_entries_with_host_tags(
@@ -750,6 +793,17 @@ pub(crate) async fn load_client_entries_with_host_tags(
     uuid: &str,
     protocols_val: &Value,
     host_tags_filter: &[String],
+) -> AppResult<Vec<SubEntry>> {
+    load_client_entries_with_options(state, client_id, uuid, protocols_val, host_tags_filter, None).await
+}
+
+pub(crate) async fn load_client_entries_with_options(
+    state: &AppState,
+    client_id: &str,
+    uuid: &str,
+    protocols_val: &Value,
+    host_tags_filter: &[String],
+    isp_hint: Option<&str>,
 ) -> AppResult<Vec<SubEntry>> {
     let allowed_protocols: Vec<String> = protocols_val
         .as_array()
@@ -878,23 +932,64 @@ pub(crate) async fn load_client_entries_with_host_tags(
         }
     }
 
-    let active_failovers: HashMap<String, Vec<String>> = {
+    let isp_clean = isp_hint
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_ascii_lowercase());
+
+    let mut active_failovers: HashMap<String, Vec<String>> = {
         let mut map: HashMap<String, Vec<String>> = HashMap::new();
         if let Ok(frows) = sqlx::query(
-            r#"SELECT "blockedNodeId", COALESCE("fallbackHostTag", 'relay') AS tag
+            r#"SELECT "blockedNodeId", "matchIsp", COALESCE("fallbackHostTag", 'relay') AS tag
                FROM "ProbeFailoverRule" WHERE enabled = true AND active = true"#,
         )
         .fetch_all(&state.db)
         .await
         {
             for fr in frows {
-                if let (Ok(bn), Ok(tg)) = (fr.try_get::<String, _>("blockedNodeId"), fr.try_get::<String, _>("tag")) {
-                    map.entry(bn).or_default().push(tg);
+                let match_isp: Option<String> = fr.try_get("matchIsp").ok().flatten();
+                let matches = match (&isp_clean, &match_isp) {
+                    (Some(req_isp), Some(rule_isp)) if !rule_isp.trim().is_empty() => {
+                        req_isp.contains(&rule_isp.trim().to_ascii_lowercase())
+                            || rule_isp.trim().to_ascii_lowercase().contains(req_isp)
+                    }
+                    _ => true,
+                };
+                if matches {
+                    if let (Ok(bn), Ok(tg)) = (
+                        fr.try_get::<String, _>("blockedNodeId"),
+                        fr.try_get::<String, _>("tag"),
+                    ) {
+                        map.entry(bn).or_default().push(tg);
+                    }
                 }
             }
         }
         map
     };
+
+    if let Some(ref req_isp) = isp_clean {
+        let cutoff = crate::db::now() - chrono::Duration::hours(48);
+        if let Ok(prows) = sqlx::query(
+            r#"SELECT DISTINCT "targetNodeId"
+               FROM "ProbeReport"
+               WHERE "targetNodeId" IS NOT NULL
+                 AND "createdAt" >= $1
+                 AND lower(COALESCE(isp, '')) LIKE '%' || $2 || '%'
+                 AND status IN ('L3_DROP', 'L7_FREEZE', 'L7_RST', 'TCP_REFUSED', 'UDP_DROP', 'TLS_ERR', 'DEGRADED')"#,
+        )
+        .bind(cutoff)
+        .bind(req_isp)
+        .fetch_all(&state.db)
+        .await
+        {
+            for pr in prows {
+                if let Ok(nid) = pr.try_get::<String, _>("targetNodeId") {
+                    active_failovers.entry(nid).or_insert_with(|| vec!["relay".to_string()]);
+                }
+            }
+        }
+    }
 
     let mut entries: Vec<SubEntry> = Vec::new();
     for ir in inbound_rows {
@@ -953,12 +1048,7 @@ pub(crate) async fn load_client_entries_with_host_tags(
                 }
             }
             if let Some(pref_tags) = active_failovers.get(&node_id_val) {
-                overrides.sort_by_key(|h| {
-                    let is_pref = h.tags.iter().any(|t| {
-                        pref_tags.iter().any(|pt| pt.eq_ignore_ascii_case(t)) || t.eq_ignore_ascii_case("relay")
-                    });
-                    if is_pref { 0 } else { 1 }
-                });
+                sort_overrides_for_blocked_node(&mut overrides, &host, pref_tags);
             }
             if let Ok(expanded) = expand_with_hosts(&[entry], &overrides) {
                 entries.extend(expanded);
@@ -1338,13 +1428,16 @@ pub(crate) async fn get_subscription(
         }
     }
 
+    let isp_hint = q.isp.as_deref().map(str::trim).filter(|s| !s.is_empty());
+
     if raw_flag.is_none() && is_browser_request(&headers, ua_str, profile) {
-        let entries = match load_client_entries_with_host_tags(
+        let entries = match load_client_entries_with_options(
             &state,
             &client_id,
             &uuid,
             &protocols_val,
             &ext_host_tags,
+            isp_hint,
         )
         .await
         {
@@ -1430,6 +1523,7 @@ pub(crate) async fn get_subscription(
         decision.override_format,
         effective_tpl_id,
         external_squad_id.as_deref(),
+        isp_hint,
     );
     if let Some(cached) = state.cache.get_sub(&cache_key) {
         let body = if effective_fmt == SubFormat::Json {
@@ -1527,12 +1621,13 @@ pub(crate) async fn get_subscription(
         );
     }
 
-    let entries = match load_client_entries_with_host_tags(
+    let entries = match load_client_entries_with_options(
         &state,
         &client_id,
         &uuid,
         &protocols_val,
         &ext_host_tags,
+        isp_hint,
     )
     .await
     {
@@ -2204,12 +2299,14 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let k_rules_ab = build_sub_cache_key(
             "tok1",
             SubFormat::Base64,
             ClientProfile::Generic,
             &["r2".to_string(), "r1".to_string()],
+            None,
             None,
             None,
             None,
@@ -2222,6 +2319,7 @@ mod tests {
             None,
             None,
             None,
+            None,
         );
         let k_override = build_sub_cache_key(
             "tok1",
@@ -2230,6 +2328,7 @@ mod tests {
             &["r1".to_string(), "r2".to_string()],
             Some(SubFormat::Singbox),
             Some("tpl-1"),
+            None,
             None,
         );
         let k_esquad = build_sub_cache_key(
@@ -2240,6 +2339,17 @@ mod tests {
             Some(SubFormat::Singbox),
             Some("tpl-1"),
             Some("esq-1"),
+            None,
+        );
+        let k_isp = build_sub_cache_key(
+            "tok1",
+            SubFormat::Base64,
+            ClientProfile::Generic,
+            &["r1".to_string(), "r2".to_string()],
+            Some(SubFormat::Singbox),
+            Some("tpl-1"),
+            Some("esq-1"),
+            Some("Tele2"),
         );
 
         assert!(k_none.starts_with("sub:tok1:"));
@@ -2248,6 +2358,26 @@ mod tests {
         assert_eq!(k_rules_ab, k_rules_ba);
         assert_ne!(k_rules_ab, k_override);
         assert_ne!(k_override, k_esquad);
+        assert_ne!(k_esquad, k_isp);
+    }
+
+    #[test]
+    fn blocked_node_sorting_prioritizes_relay_and_via_hosts() {
+        let mut list = vec![
+            HostOverrideConfig {
+                remark: Some("FinlandMaksimov (Direct)".to_string()),
+                address: Some("144.31.169.222".to_string()),
+                ..HostOverrideConfig::default()
+            },
+            HostOverrideConfig {
+                remark: Some("FinlandMaksimov (via Finland)".to_string()),
+                address: Some("13.143.132.68".to_string()),
+                ..HostOverrideConfig::default()
+            },
+        ];
+        sort_overrides_for_blocked_node(&mut list, "144.31.169.222", &["relay".to_string()]);
+        assert_eq!(list[0].remark.as_deref(), Some("FinlandMaksimov (via Finland)"));
+        assert_eq!(list[1].remark.as_deref(), Some("FinlandMaksimov (Direct)"));
     }
 
     #[test]

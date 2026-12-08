@@ -43,6 +43,7 @@ export function TmaCabinetPage() {
   const [params] = useSearchParams();
   const [tmaToken, setTmaToken] = useState<string | null>(null);
   const [manualSubToken, setManualSubToken] = useState(params.get('token') ?? '');
+  const [ispReport, setIspReport] = useState<Awaited<ReturnType<typeof tmaApi.reportIsp>> | null>(null);
   const [authError, setAuthError] = useState<string | null>(null);
   const [diagResult, setDiagResult] = useState<Awaited<ReturnType<typeof tmaApi.diagnose>> | null>(null);
   const [showQr, setShowQr] = useState(false);
@@ -94,6 +95,17 @@ export function TmaCabinetPage() {
   const diagMut = useMutation({
     mutationFn: () => tmaApi.diagnose(tmaToken!),
     onSuccess: (res) => setDiagResult(res),
+  });
+
+  const reportIspMut = useMutation({
+    mutationFn: (isp: string) => tmaApi.reportIsp(tmaToken!, { isp, symptom: 'cant_connect' }),
+    onSuccess: (res) => {
+      setIspReport(res);
+      toast({ title: `Оператор: ${res.isp}`, description: 'Ссылка подписки адаптирована' });
+    },
+    onError: (err) => {
+      toast({ title: 'Ошибка отправки', description: getApiErrorMessage(err, 'Failed'), variant: 'destructive' });
+    },
   });
 
   if (!tmaToken) {
@@ -279,6 +291,54 @@ export function TmaCabinetPage() {
               </div>
             ))}
           </div>
+        </div>
+
+        <div className="sable-card p-4 space-y-2.5">
+          <div className="space-y-1">
+            <span className="text-xs font-semibold uppercase tracking-wider text-muted-foreground">
+              Не работает на моём операторе?
+            </span>
+            <p className="text-[11px] text-muted-foreground">
+              Выберите вашего провайдера — система переключит маршрут и поднимет рабочие релей-профили вверх подписки.
+            </p>
+          </div>
+          <div className="flex flex-wrap gap-1.5">
+            {['Tele2', 'МТС', 'Билайн', 'МегаФон', 'Ростелеком', 'Wi-Fi'].map((isp) => (
+              <Button
+                key={isp}
+                size="sm"
+                variant={ispReport?.isp === isp ? 'default' : 'outline'}
+                className="h-7 text-xs"
+                disabled={reportIspMut.isPending}
+                onClick={() => reportIspMut.mutate(isp)}
+              >
+                {isp}
+              </Button>
+            ))}
+          </div>
+          {ispReport && (
+            <div className="rounded-lg border border-emerald-500/40 bg-emerald-500/10 p-3 space-y-2 text-xs">
+              <div className="text-emerald-200">{ispReport.message}</div>
+              <div className="flex flex-wrap gap-2">
+                <a
+                  href={ispReport.happUrl}
+                  className="sable-btn-surface inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium"
+                >
+                  <ExternalLink className="h-3.5 w-3.5" /> Открыть в Happ
+                </a>
+                <button
+                  type="button"
+                  onClick={() => {
+                    navigator.clipboard.writeText(ispReport.ispSubUrl);
+                    toast({ title: 'Ссылка с фильтром оператора скопирована' });
+                  }}
+                  className="sable-btn-surface inline-flex items-center gap-1.5 rounded-md border border-border px-3 py-1.5 text-xs font-medium"
+                >
+                  <Copy className="h-3.5 w-3.5" /> Копировать ISP URL
+                </button>
+              </div>
+            </div>
+          )}
         </div>
 
         <div className="sable-card p-4 space-y-2.5">

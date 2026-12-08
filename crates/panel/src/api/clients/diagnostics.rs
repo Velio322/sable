@@ -301,6 +301,300 @@ pub(super) async fn subscription_diagnostics(
     })))
 }
 
+pub(super) async fn client_triage(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+) -> AppResult<Json<Value>> {
+    valid_id(&id)?;
+    ensure_client_access(&state, &user, &id).await?;
+
+    let c_row = sqlx::query(
+        r#"SELECT id, username, uuid, "subToken", banned, "restrictionReason",
+                  "expireAt", "trafficLimit", "usedTraffic", "allNodes"
+           FROM "Client" WHERE id = $1"#,
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Client not found"))?;
+
+    let sub_token: String = c_row.try_get("subToken")?;
+    let base_sub = state.cfg.sub_url.trim_end_matches('/');
+    let sub_url = format!("{base_sub}/sub/{sub_token}");
+    let expire_at: Option<NaiveDateTime> = c_row.try_get("expireAt").ok().flatten();
+    let all_nodes: bool = c_row.try_get::<Option<bool>, _>("allNodes")?.unwrap_or(true);
+
+    let ru_health_map = crate::api::probes::compute_node_ru_health_map(&state.db)
+        .await
+        .unwrap_or_default();
+
+    let all_active_nodes = sqlx::query(
+        r#"SELECT id, name, host, status::text AS status, "lastPingMs"
+           FROM "Node" WHERE active = true ORDER BY name ASC"#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let inbound_rows = sqlx::query(
+        r#"SELECT DISTINCT i.id, i."nodeId" AS node_id, i.tag, i.protocol::text AS protocol,
+                  i.port, i.listen, i.settings, i.stream
+           FROM "Inbound" i
+           JOIN "Node" n ON n.id = i."nodeId"
+           WHERE n.active = true AND i.enable = true
+             AND (
+               EXISTS (SELECT 1 FROM "ClientInbound" ci WHERE ci."inboundId" = i.id AND ci."clientId" = $1 AND ci.enable = true)
+               OR EXISTS (
+                 SELECT 1 FROM "ClientInternalSquad" cis
+                 JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+                 WHERE isi."inboundId" = i.id AND cis."clientId" = $1
+               )
+             )
+             AND (
+               $2 = true
+               OR EXISTS (SELECT 1 FROM "ClientNode" cn WHERE cn."clientId" = $1 AND cn."nodeId" = i."nodeId")
+             )
+           ORDER BY i.port ASC, i.tag ASC"#,
+    )
+    .bind(&id)
+    .bind(all_nodes)
+    .fetch_all(&state.db)
+    .await?;
+
+    let inbound_ids: Vec<String> = inbound_rows
+        .iter()
+        .filter_map(|r| r.try_get::<String, _>("id").ok())
+        .collect();
+    let mut hosts_by_inbound: HashMap<String, Vec<Value>> = HashMap::new();
+    if !inbound_ids.is_empty() {
+        if let Ok(hrows) = sqlx::query(
+            r#"SELECT id, "inboundId", remark, address, port, sni, enable, tags
+               FROM "Host" WHERE "inboundId" = ANY($1::text[]) AND enable = true
+               ORDER BY "sortOrder" ASC, "createdAt" ASC"#,
+        )
+        .bind(&inbound_ids)
+        .fetch_all(&state.db)
+        .await
+        {
+            for hr in hrows {
+                if let Ok(Some(iid)) = hr.try_get::<Option<String>, _>("inboundId") {
+                    hosts_by_inbound.entry(iid).or_default().push(json!({
+                        "id": hr.try_get::<String, _>("id").ok(),
+                        "remark": hr.try_get::<String, _>("remark").ok(),
+                        "address": hr.try_get::<String, _>("address").ok(),
+                        "port": hr.try_get::<Option<i32>, _>("port").ok().flatten(),
+                        "sni": hr.try_get::<Option<String>, _>("sni").ok().flatten(),
+                        "tags": hr.try_get::<Option<Vec<String>>, _>("tags").ok().flatten().unwrap_or_default(),
+                    }));
+                }
+            }
+        }
+    }
+
+    let relay_rows = sqlx::query(
+        r#"SELECT id, name, "entryNodeId", "entryPort", "exitNodeId", "exitHost", "exitPort", sni, mode, status, enabled
+           FROM "SniRelay" WHERE enabled = true ORDER BY "createdAt" DESC"#,
+    )
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+
+    let mut inbounds_by_node: HashMap<String, Vec<Value>> = HashMap::new();
+    for ir in inbound_rows {
+        let iid: String = ir.try_get("id")?;
+        let nid: String = ir.try_get("node_id")?;
+        let settings: Value = ir.try_get("settings")?;
+        let stream: Value = ir.try_get("stream")?;
+        let sni = stream
+            .pointer("/realitySettings/serverNames/0")
+            .and_then(Value::as_str)
+            .or_else(|| stream.pointer("/tlsSettings/serverName").and_then(Value::as_str))
+            .or_else(|| stream.get("sni").and_then(Value::as_str))
+            .or_else(|| settings.get("domain").and_then(Value::as_str))
+            .or_else(|| settings.get("sni").and_then(Value::as_str))
+            .map(ToString::to_string);
+
+        inbounds_by_node.entry(nid).or_default().push(json!({
+            "id": iid,
+            "tag": ir.try_get::<String, _>("tag")?,
+            "protocol": ir.try_get::<String, _>("protocol")?,
+            "port": ir.try_get::<i32, _>("port")?,
+            "listen": ir.try_get::<String, _>("listen")?,
+            "sni": sni,
+            "hosts": hosts_by_inbound.get(&iid).cloned().unwrap_or_default(),
+        }));
+    }
+
+    let mut nodes_out = Vec::new();
+    let mut best_entry: Option<(String, String, String)> = None;
+    let mut blocked_exit_candidate: Option<(String, String, String, String, i32, String)> = None;
+
+    for nr in &all_active_nodes {
+        let nid: String = nr.try_get("id")?;
+        let nname: String = nr.try_get("name")?;
+        let nhost: String = nr.try_get("host")?;
+        let nstatus: String = nr.try_get("status")?;
+        let nping: Option<i32> = nr.try_get("lastPingMs").ok().flatten();
+        let ru_h = ru_health_map.get(&nid).cloned().unwrap_or_else(|| {
+            json!({
+                "okCount": 0,
+                "blockedCount": 0,
+                "totalCount": 0,
+                "verdict": "UNKNOWN",
+                "blockedIsps": [],
+                "lastCheckedAt": Value::Null,
+            })
+        });
+        let verdict = ru_h["verdict"].as_str().unwrap_or("UNKNOWN");
+        if nstatus == "ONLINE" && (verdict == "OK" || best_entry.is_none()) && verdict != "BLOCKED" && verdict != "DEGRADED" {
+            if verdict == "OK" || best_entry.is_none() {
+                best_entry = Some((nid.clone(), nname.clone(), nhost.clone()));
+            }
+        }
+
+        if let Some(node_ibs) = inbounds_by_node.get(&nid) {
+            let node_relays: Vec<Value> = relay_rows
+                .iter()
+                .filter(|rr| {
+                    rr.try_get::<Option<String>, _>("exitNodeId")
+                        .ok()
+                        .flatten()
+                        .as_deref()
+                        == Some(nid.as_str())
+                        || rr.try_get::<String, _>("exitHost").ok().as_deref() == Some(nhost.as_str())
+                })
+                .filter_map(|rr| {
+                    Some(json!({
+                        "id": rr.try_get::<String, _>("id").ok()?,
+                        "name": rr.try_get::<String, _>("name").ok()?,
+                        "entryNodeId": rr.try_get::<String, _>("entryNodeId").ok()?,
+                        "entryPort": rr.try_get::<i32, _>("entryPort").ok()?,
+                        "sni": rr.try_get::<String, _>("sni").ok()?,
+                        "status": rr.try_get::<String, _>("status").ok()?,
+                    }))
+                })
+                .collect();
+
+            if (verdict == "BLOCKED" || verdict == "DEGRADED")
+                && node_relays.is_empty()
+                && blocked_exit_candidate.is_none()
+            {
+                if let Some(ib) = node_ibs.first() {
+                    if let (Some(ib_id), Some(ib_port), Some(ib_sni)) = (
+                        ib.get("id").and_then(Value::as_str),
+                        ib.get("port").and_then(Value::as_i64),
+                        ib.get("sni").and_then(Value::as_str),
+                    ) {
+                        blocked_exit_candidate = Some((
+                            nid.clone(),
+                            nname.clone(),
+                            nhost.clone(),
+                            ib_id.to_string(),
+                            i32::try_from(ib_port).unwrap_or(443),
+                            ib_sni.to_string(),
+                        ));
+                    }
+                }
+            }
+
+            nodes_out.push(json!({
+                "id": nid,
+                "name": nname,
+                "host": nhost,
+                "status": nstatus,
+                "lastPingMs": nping,
+                "ruHealth": ru_h,
+                "inbounds": node_ibs,
+                "relays": node_relays,
+            }));
+        }
+    }
+
+    let suggested_relay = match (best_entry, blocked_exit_candidate) {
+        (Some((entry_id, entry_name, entry_host)), Some((exit_id, exit_name, exit_host, exit_ib_id, exit_port, sni)))
+            if entry_id != exit_id =>
+        {
+            Some(json!({
+                "name": format!("{exit_name}-via-{entry_name}").to_ascii_lowercase().replace(' ', "-"),
+                "entryNodeId": entry_id,
+                "entryNodeName": entry_name,
+                "entryNodeHost": entry_host,
+                "entryPort": 443,
+                "exitNodeId": exit_id,
+                "exitNodeName": exit_name,
+                "exitInboundId": exit_ib_id,
+                "exitHost": exit_host,
+                "exitPort": exit_port,
+                "sni": sni,
+            }))
+        }
+        _ => None,
+    };
+
+    let device_rows = sqlx::query(
+        r#"SELECT id, hwid, os, model, ip, "lastSeenAt"
+           FROM "Device" WHERE "clientId" = $1 ORDER BY "lastSeenAt" DESC LIMIT 6"#,
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let devices: Vec<Value> = device_rows
+        .into_iter()
+        .filter_map(|d| {
+            let ls: NaiveDateTime = d.try_get("lastSeenAt").ok()?;
+            Some(json!({
+                "id": d.try_get::<String, _>("id").ok()?,
+                "hwid": d.try_get::<String, _>("hwid").ok()?,
+                "os": d.try_get::<Option<String>, _>("os").ok().flatten(),
+                "model": d.try_get::<Option<String>, _>("model").ok().flatten(),
+                "ip": d.try_get::<Option<String>, _>("ip").ok().flatten(),
+                "lastSeenAt": crate::db::ts::format_iso(&ls),
+            }))
+        })
+        .collect();
+
+    let srh_rows = sqlx::query(
+        r#"SELECT "userAgent", "clientIp", format, status, "createdAt"
+           FROM "SubRequestHistory" WHERE "clientId" = $1 ORDER BY "createdAt" DESC LIMIT 5"#,
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await
+    .unwrap_or_default();
+    let recent_sub_requests: Vec<Value> = srh_rows
+        .into_iter()
+        .filter_map(|s| {
+            let ca: NaiveDateTime = s.try_get("createdAt").ok()?;
+            Some(json!({
+                "userAgent": s.try_get::<Option<String>, _>("userAgent").ok().flatten(),
+                "clientIp": s.try_get::<Option<String>, _>("clientIp").ok().flatten(),
+                "format": s.try_get::<Option<String>, _>("format").ok().flatten(),
+                "status": s.try_get::<i32, _>("status").ok(),
+                "createdAt": crate::db::ts::format_iso(&ca),
+            }))
+        })
+        .collect();
+
+    Ok(Json(json!({
+        "client": {
+            "id": id,
+            "username": c_row.try_get::<String, _>("username")?,
+            "uuid": c_row.try_get::<String, _>("uuid")?,
+            "subUrl": sub_url,
+            "banned": c_row.try_get::<Option<bool>, _>("banned")?.unwrap_or(false),
+            "restrictionReason": c_row.try_get::<Option<String>, _>("restrictionReason")?,
+            "trafficLimit": c_row.try_get::<i64, _>("trafficLimit")?,
+            "usedTraffic": c_row.try_get::<i64, _>("usedTraffic")?,
+            "expireAt": expire_at.map(|d| crate::db::ts::format_iso(&d)),
+        },
+        "nodes": nodes_out,
+        "suggestedRelay": suggested_relay,
+        "devices": devices,
+        "recentSubRequests": recent_sub_requests,
+    })))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

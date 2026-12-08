@@ -17,6 +17,8 @@ pub fn router() -> Router<AppState> {
     Router::new()
         .route("/ingest", post(ingest_probe))
         .route("/matrix", get(get_matrix))
+        .route("/node-health", get(get_node_health))
+        .route("/ru-check", post(run_ru_check))
         .route("/token", get(get_probe_token).post(rotate_probe_token))
         .route(
             "/failover-rules",
@@ -495,4 +497,382 @@ async fn toggle_failover_rule(
     .ok_or_else(|| AppError::not_found("Failover rule not found"))?;
     state.invalidate_derived();
     Ok(Json(json!({ "active": row.try_get::<bool, _>("active")? })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct RuCheckReq {
+    node_id: Option<String>,
+}
+
+const RU_CHECK_NODES: [&str; 5] = [
+    "ru1.node.check-host.net",
+    "ru2.node.check-host.net",
+    "ru3.node.check-host.net",
+    "ru4.node.check-host.net",
+    "ru5.node.check-host.net",
+];
+
+pub(crate) async fn compute_node_ru_health_map(
+    db: &sqlx::PgPool,
+) -> AppResult<std::collections::HashMap<String, Value>> {
+    use std::collections::{HashMap, HashSet};
+
+    let cutoff = crate::db::now() - chrono::Duration::hours(48);
+    let rows = sqlx::query(
+        r#"SELECT "targetNodeId", "probeSource", isp, status, "createdAt"
+           FROM "ProbeReport"
+           WHERE "targetNodeId" IS NOT NULL AND "createdAt" >= $1
+           ORDER BY "createdAt" DESC"#,
+    )
+    .bind(cutoff)
+    .fetch_all(db)
+    .await?;
+
+    struct Agg {
+        ok_count: usize,
+        blocked_count: usize,
+        blocked_isps: Vec<String>,
+        last_checked: Option<chrono::NaiveDateTime>,
+        seen_vantages: HashSet<String>,
+    }
+
+    let mut by_node: HashMap<String, Agg> = HashMap::new();
+    for r in rows {
+        let Ok(node_id) = r.try_get::<String, _>("targetNodeId") else {
+            continue;
+        };
+        let source: String = r.try_get("probeSource").unwrap_or_default();
+        let isp: Option<String> = r.try_get("isp").ok().flatten();
+        let status: String = r.try_get("status").unwrap_or_default();
+        let created: chrono::NaiveDateTime = match r.try_get("createdAt") {
+            Ok(c) => c,
+            Err(_) => continue,
+        };
+        let vantage_label = isp
+            .as_deref()
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .unwrap_or(&source)
+            .to_string();
+        let vantage_key = format!("{}|{}", source.to_ascii_lowercase(), vantage_label.to_ascii_lowercase());
+
+        let agg = by_node.entry(node_id).or_insert_with(|| Agg {
+            ok_count: 0,
+            blocked_count: 0,
+            blocked_isps: Vec::new(),
+            last_checked: Some(created),
+            seen_vantages: HashSet::new(),
+        });
+        if !agg.seen_vantages.insert(vantage_key) {
+            continue;
+        }
+        if is_blocking_status(&status) {
+            agg.blocked_count += 1;
+            if !agg.blocked_isps.contains(&vantage_label) {
+                agg.blocked_isps.push(vantage_label);
+            }
+        } else {
+            agg.ok_count += 1;
+        }
+    }
+
+    let mut out = HashMap::new();
+    for (node_id, agg) in by_node {
+        let total = agg.ok_count + agg.blocked_count;
+        let verdict = if total == 0 {
+            "UNKNOWN"
+        } else if agg.ok_count == 0 && agg.blocked_count > 0 {
+            "BLOCKED"
+        } else if agg.blocked_count > 0 {
+            "DEGRADED"
+        } else {
+            "OK"
+        };
+        out.insert(
+            node_id,
+            json!({
+                "okCount": agg.ok_count,
+                "blockedCount": agg.blocked_count,
+                "totalCount": total,
+                "verdict": verdict,
+                "blockedIsps": agg.blocked_isps,
+                "lastCheckedAt": agg.last_checked.map(|dt| crate::db::ts::format_iso(&dt)),
+            }),
+        );
+    }
+    Ok(out)
+}
+
+async fn get_node_health(
+    State(state): State<AppState>,
+    user: AuthUser,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    let health_map = compute_node_ru_health_map(&state.db).await?;
+    let node_rows = sqlx::query(
+        r#"SELECT id, name, host, status::text AS status
+           FROM "Node" WHERE active = true ORDER BY name ASC"#,
+    )
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut nodes = Vec::with_capacity(node_rows.len());
+    for nr in node_rows {
+        let id: String = nr.try_get("id")?;
+        let name: String = nr.try_get("name")?;
+        let host: String = nr.try_get("host")?;
+        let panel_status: String = nr.try_get("status")?;
+        let h = health_map.get(&id).cloned().unwrap_or_else(|| {
+            json!({
+                "okCount": 0,
+                "blockedCount": 0,
+                "totalCount": 0,
+                "verdict": "UNKNOWN",
+                "blockedIsps": [],
+                "lastCheckedAt": Value::Null,
+            })
+        });
+        nodes.push(json!({
+            "nodeId": id,
+            "nodeName": name,
+            "host": host,
+            "panelStatus": panel_status,
+            "okCount": h["okCount"],
+            "blockedCount": h["blockedCount"],
+            "totalCount": h["totalCount"],
+            "verdict": h["verdict"],
+            "blockedIsps": h["blockedIsps"],
+            "lastCheckedAt": h["lastCheckedAt"],
+        }));
+    }
+
+    Ok(Json(json!({ "nodes": nodes })))
+}
+
+async fn run_ru_check(
+    State(state): State<AppState>,
+    user: AuthUser,
+    body: axum::body::Bytes,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    let req: RuCheckReq = if body.is_empty() {
+        RuCheckReq::default()
+    } else {
+        serde_json::from_slice(&body)
+            .map_err(|e| AppError::bad_request(format!("Invalid JSON body: {e}")))?
+    };
+    let target_node_id = req
+        .node_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    if let Some(ref nid) = target_node_id {
+        valid_id(nid)?;
+    }
+
+    let nodes = if let Some(ref nid) = target_node_id {
+        sqlx::query(r#"SELECT id, name, host FROM "Node" WHERE id = $1 AND active = true"#)
+            .bind(nid)
+            .fetch_all(&state.db)
+            .await?
+    } else {
+        sqlx::query(r#"SELECT id, name, host FROM "Node" WHERE active = true ORDER BY name ASC LIMIT 12"#)
+            .fetch_all(&state.db)
+            .await?
+    };
+
+    if nodes.is_empty() {
+        return Err(AppError::not_found("No active nodes found to check"));
+    }
+
+    struct PendingCheck {
+        node_id: String,
+        node_name: String,
+        host: String,
+        request_id: String,
+    }
+
+    let node_params = RU_CHECK_NODES
+        .iter()
+        .map(|n| format!("node={n}"))
+        .collect::<Vec<_>>()
+        .join("&");
+
+    let mut pending = Vec::new();
+    let mut results_summary = Vec::new();
+
+    for nr in &nodes {
+        let node_id: String = nr.try_get("id")?;
+        let node_name: String = nr.try_get("name")?;
+        let host: String = nr.try_get("host")?;
+        let clean_host = host.trim().trim_matches(|c| c == '[' || c == ']');
+        if clean_host.is_empty() {
+            continue;
+        }
+        let target = format!("{clean_host}:443");
+        let url = format!("https://check-host.net/check-tcp?host={target}&{node_params}");
+        let req = state
+            .http_client
+            .get(&url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "mypanel3-ru-probe/1.0")
+            .timeout(std::time::Duration::from_secs(7));
+        if let Ok(resp) = req.send().await {
+            if let Ok(json_val) = resp.json::<Value>().await {
+                if let Some(rid) = json_val.get("request_id").and_then(Value::as_str) {
+                    pending.push(PendingCheck {
+                        node_id,
+                        node_name,
+                        host: clean_host.to_string(),
+                        request_id: rid.to_string(),
+                    });
+                    continue;
+                }
+            }
+        }
+        results_summary.push(json!({
+            "nodeId": node_id,
+            "nodeName": node_name,
+            "host": clean_host,
+            "okCount": 0,
+            "blockedCount": 0,
+            "totalCount": 0,
+            "verdict": "PROBE_ERROR",
+        }));
+    }
+
+    if !pending.is_empty() {
+        tokio::time::sleep(std::time::Duration::from_secs(4)).await;
+    }
+
+    let now = crate::db::now();
+    for p in pending {
+        let res_url = format!("https://check-host.net/check-result/{}", p.request_id);
+        let resp = match state
+            .http_client
+            .get(&res_url)
+            .header("Accept", "application/json")
+            .header("User-Agent", "mypanel3-ru-probe/1.0")
+            .timeout(std::time::Duration::from_secs(7))
+            .send()
+            .await
+        {
+            Ok(r) => r,
+            Err(_) => {
+                results_summary.push(json!({
+                    "nodeId": p.node_id,
+                    "nodeName": p.node_name,
+                    "host": p.host,
+                    "okCount": 0,
+                    "blockedCount": 0,
+                    "totalCount": 0,
+                    "verdict": "PROBE_ERROR",
+                }));
+                continue;
+            }
+        };
+
+        let map_val = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+        let mut ok_count = 0usize;
+        let mut blocked_count = 0usize;
+        let mut vantage_details = Vec::new();
+
+        if let Some(obj) = map_val.as_object() {
+            for (vantage, val) in obj {
+                let first = val.as_array().and_then(|arr| arr.first());
+                let is_ok = first.is_some_and(|item| item.get("address").is_some());
+                let rtt_ms = first
+                    .and_then(|item| item.get("time"))
+                    .and_then(Value::as_f64)
+                    .map(|secs| (secs * 1000.0 * 10.0).round() / 10.0);
+                let status = if is_ok { "OK" } else { "L3_DROP" };
+                if is_ok {
+                    ok_count += 1;
+                } else {
+                    blocked_count += 1;
+                }
+
+                let isp_label = format!("check-host/{}", vantage.split('.').next().unwrap_or(vantage));
+                let report_id = crate::db::new_id();
+                let target_host = format!("{}:443", p.host);
+                let _ = sqlx::query(
+                    r#"INSERT INTO "ProbeReport"
+                       (id, "probeSource", asn, isp, country, regime, "targetNodeId", "targetHost", status, "rttMs", "viableCarriers", "rawReport", "createdAt")
+                       VALUES ($1, 'check-host-ru', NULL, $2, 'RU', $3, $4, $5, $6, $7, '[]'::jsonb, $8, $9)"#,
+                )
+                .bind(&report_id)
+                .bind(&isp_label)
+                .bind(if is_ok { "OPEN" } else { "L3_BLOCK" })
+                .bind(&p.node_id)
+                .bind(&target_host)
+                .bind(status)
+                .bind(rtt_ms)
+                .bind(val)
+                .bind(now)
+                .execute(&state.db)
+                .await;
+
+                vantage_details.push(json!({
+                    "vantage": vantage,
+                    "status": status,
+                    "rttMs": rtt_ms,
+                }));
+            }
+        }
+
+        if blocked_count >= 2 {
+            let _ = sqlx::query(
+                r#"UPDATE "ProbeFailoverRule"
+                   SET active = true, "autoTriggered" = true, "lastTriggeredAt" = $1, "updatedAt" = $1
+                   WHERE enabled = true AND "blockedNodeId" = $2"#,
+            )
+            .bind(now)
+            .bind(&p.node_id)
+            .execute(&state.db)
+            .await;
+
+            notification_service::push(
+                &state,
+                NotificationType::Warning,
+                "RU Reachability Degraded",
+                &format!(
+                    "Node '{}' ({}) failed TCP:443 check from {}/{} Russian vantage points.",
+                    p.node_name,
+                    p.host,
+                    blocked_count,
+                    ok_count + blocked_count
+                ),
+                true,
+            )
+            .await;
+        }
+
+        let total = ok_count + blocked_count;
+        let verdict = if total == 0 {
+            "UNKNOWN"
+        } else if ok_count == 0 && blocked_count > 0 {
+            "BLOCKED"
+        } else if blocked_count > 0 {
+            "DEGRADED"
+        } else {
+            "OK"
+        };
+
+        results_summary.push(json!({
+            "nodeId": p.node_id,
+            "nodeName": p.node_name,
+            "host": p.host,
+            "okCount": ok_count,
+            "blockedCount": blocked_count,
+            "totalCount": total,
+            "verdict": verdict,
+            "vantages": vantage_details,
+        }));
+    }
+
+    state.invalidate_derived();
+    Ok(Json(json!({
+        "checkedNodes": results_summary.len(),
+        "results": results_summary,
+    })))
 }

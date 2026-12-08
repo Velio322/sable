@@ -23,6 +23,7 @@ pub fn router() -> Router<AppState> {
         .route("/me", get(tma_me))
         .route("/devices/{device_id}", delete(tma_delete_device))
         .route("/diagnose", post(tma_diagnose))
+        .route("/report-isp", post(tma_report_isp))
 }
 
 #[derive(Debug, Deserialize)]
@@ -360,6 +361,143 @@ async fn tma_diagnose(
         "summary": summary,
         "recommendedNode": best_node,
         "checks": checks,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct TmaIspReportReq {
+    isp: String,
+    node_id: Option<String>,
+    symptom: Option<String>,
+}
+
+async fn tma_report_isp(
+    State(state): State<AppState>,
+    headers: HeaderMap,
+    AppJson(body): AppJson<TmaIspReportReq>,
+) -> AppResult<Json<Value>> {
+    let client_id = extract_tma_client_id(&headers, &state.cfg.jwt_secret)?;
+    let isp = body.isp.trim().to_string();
+    if isp.is_empty() || isp.len() > 64 {
+        return Err(AppError::validation("isp", "ISP name must be 1..=64 chars"));
+    }
+    if let Some(ref nid) = body.node_id {
+        if !nid.trim().is_empty() {
+            valid_id(nid.trim())?;
+        }
+    }
+
+    let c_row = sqlx::query(r#"SELECT username, "subToken" FROM "Client" WHERE id = $1"#)
+        .bind(&client_id)
+        .fetch_optional(&state.db)
+        .await?
+        .ok_or_else(|| AppError::not_found("Client not found"))?;
+    let username: String = c_row.try_get("username")?;
+    let sub_token: String = c_row.try_get("subToken")?;
+
+    let target_node = if let Some(ref nid) = body.node_id.filter(|s| !s.trim().is_empty()) {
+        sqlx::query(r#"SELECT id, name, host FROM "Node" WHERE id = $1"#)
+            .bind(nid.trim())
+            .fetch_optional(&state.db)
+            .await?
+    } else {
+        sqlx::query(
+            r#"SELECT DISTINCT n.id, n.name, n.host
+               FROM "Node" n
+               WHERE n.active = true
+                 AND EXISTS (
+                   SELECT 1 FROM "Inbound" i
+                   WHERE i."nodeId" = n.id AND i.enable = true
+                     AND (
+                       EXISTS (SELECT 1 FROM "ClientInbound" ci WHERE ci."inboundId" = i.id AND ci."clientId" = $1 AND ci.enable = true)
+                       OR EXISTS (
+                         SELECT 1 FROM "ClientInternalSquad" cis
+                         JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+                         WHERE isi."inboundId" = i.id AND cis."clientId" = $1
+                       )
+                     )
+                 )
+               ORDER BY n.name ASC LIMIT 1"#,
+        )
+        .bind(&client_id)
+        .fetch_optional(&state.db)
+        .await?
+    };
+
+    let (node_id, node_name, node_host) = if let Some(nr) = target_node {
+        (
+            Some(nr.try_get::<String, _>("id")?),
+            Some(nr.try_get::<String, _>("name")?),
+            nr.try_get::<String, _>("host")?,
+        )
+    } else {
+        (None, None, "unknown".to_string())
+    };
+
+    let symptom = body
+        .symptom
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("cant_connect");
+    let status = if symptom == "slow" { "DEGRADED" } else { "L3_DROP" };
+    let now = crate::db::now();
+    let report_id = crate::db::new_id();
+
+    let _ = sqlx::query(
+        r#"INSERT INTO "ProbeReport"
+           (id, "probeSource", asn, isp, country, regime, "targetNodeId", "targetHost", status, "rttMs", "viableCarriers", "rawReport", "createdAt")
+           VALUES ($1, 'tma-user', NULL, $2, 'RU', 'L3_BLOCK', $3, $4, $5, NULL, '[]'::jsonb, $6, $7)"#,
+    )
+    .bind(&report_id)
+    .bind(&isp)
+    .bind(&node_id)
+    .bind(&node_host)
+    .bind(status)
+    .bind(json!({ "clientId": client_id, "username": username, "symptom": symptom }))
+    .bind(now)
+    .execute(&state.db)
+    .await;
+
+    if let Some(ref nid) = node_id {
+        let _ = sqlx::query(
+            r#"UPDATE "ProbeFailoverRule"
+               SET active = true, "autoTriggered" = true, "lastTriggeredAt" = $1, "updatedAt" = $1
+               WHERE enabled = true AND "blockedNodeId" = $2
+                 AND ("matchIsp" IS NULL OR "matchIsp" = '' OR lower($3) LIKE '%' || lower("matchIsp") || '%')"#,
+        )
+        .bind(now)
+        .bind(nid)
+        .bind(&isp)
+        .execute(&state.db)
+        .await;
+    }
+    state.invalidate_derived();
+
+    let _ = crate::services::notification_service::push(
+        &state,
+        crate::db::enums::NotificationType::Warning,
+        "Client ISP Block Report",
+        &format!(
+            "User '{username}' reported {symptom} on ISP '{isp}' (node: {})",
+            node_name.as_deref().unwrap_or("-")
+        ),
+        true,
+    )
+    .await;
+
+    let base_sub = state.cfg.sub_url.trim_end_matches('/');
+    let encoded_isp: String = url::form_urlencoded::byte_serialize(isp.as_bytes()).collect();
+    let isp_sub_url = format!("{base_sub}/sub/{sub_token}?isp={encoded_isp}");
+
+    Ok(Json(json!({
+        "recorded": true,
+        "isp": isp,
+        "ispSubUrl": isp_sub_url,
+        "happUrl": format!("happ://add/{isp_sub_url}"),
+        "recommendedServer": node_name,
+        "message": format!("Отчёт по оператору {isp} записан. Обновите подписку по новой ссылке — резервные релей-профили автоматически подняты вверх."),
     })))
 }
 

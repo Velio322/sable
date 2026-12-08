@@ -61,7 +61,7 @@ const XrayConfigStudioModal = lazy(() =>
     default: m.XrayConfigStudioModal,
   })),
 );
-import { getApiErrorMessage, hostsApi, inboundsApi, nodesApi } from '@/lib/api';
+import { getApiErrorMessage, hostsApi, inboundsApi, nodesApi, probesApi } from '@/lib/api';
 import { PROTOCOL_COLORS, PROTOCOLS, cn, getCoreForProtocol } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
@@ -208,18 +208,48 @@ export function InboundsPage() {
       }),
   });
 
+  const nodeHealthQuery = useQuery({
+    queryKey: ['probe-node-health'],
+    queryFn: () => probesApi.nodeHealth(),
+    staleTime: 60_000,
+  });
+
+  const nodeHealthMap = useMemo(() => {
+    const map = new Map<string, { okCount: number; blockedCount: number; totalCount: number; verdict: string }>();
+    for (const h of nodeHealthQuery.data?.nodes ?? []) {
+      map.set(h.nodeId, h);
+    }
+    return map;
+  }, [nodeHealthQuery.data]);
+
   const toggleMut = useMutation({
     mutationFn: (id: string) => inboundsApi.toggle(id),
+    onMutate: async (id: string) => {
+      await qc.cancelQueries({ queryKey: ['inbounds'] });
+      const prev = qc.getQueriesData<Inbound[]>({ queryKey: ['inbounds'] });
+      qc.setQueriesData<Inbound[]>({ queryKey: ['inbounds'] }, (old) =>
+        old ? old.map((ib) => (ib.id === id ? { ...ib, enable: !ib.enable } : ib)) : old,
+      );
+      return { prev };
+    },
     onSuccess: () => {
-      qc.invalidateQueries({ queryKey: ['inbounds'] });
       toast({ title: isRu ? 'Статус протокола изменён' : 'Inbound toggled', variant: 'success' });
     },
-    onError: (err) =>
+    onError: (err, _id, ctx) => {
+      if (ctx?.prev) {
+        for (const [key, data] of ctx.prev) {
+          qc.setQueryData(key, data);
+        }
+      }
       toast({
         title: isRu ? 'Ошибка' : 'Toggle failed',
         description: getApiErrorMessage(err),
         variant: 'destructive',
-      }),
+      });
+    },
+    onSettled: () => {
+      qc.invalidateQueries({ queryKey: ['inbounds'] });
+    },
   });
 
   const [confirmDeleteInbound, setConfirmDeleteInbound] = useState<{ id: string; tag: string } | null>(null);
@@ -492,6 +522,7 @@ export function InboundsPage() {
               inbound={ib}
               hosts={hostsByInbound.get(ib.id)}
               isRu={isRu}
+              ruHealth={nodeHealthMap.get(ib.nodeId)}
               probeResult={probeResults[ib.id]}
               probing={probingId === ib.id}
               onEdit={(target) => {

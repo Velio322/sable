@@ -50,6 +50,7 @@ interface InboundBladeCardProps {
   inbound: Inbound;
   hosts?: HostOverride[];
   isRu: boolean;
+  ruHealth?: { okCount: number; blockedCount: number; totalCount: number; verdict: string };
   probeResult?: InboundProbeResult | null;
   probing?: boolean;
   onEdit: (ib: Inbound) => void;
@@ -107,6 +108,7 @@ export function InboundBladeCard({
   inbound,
   hosts = [],
   isRu,
+  ruHealth,
   probeResult,
   probing = false,
   onEdit,
@@ -386,6 +388,22 @@ export function InboundBladeCard({
           >
             <Users className="h-2.5 w-2.5" />
             {inbound._count.clients}
+          </Badge>
+        )}
+
+        {ruHealth && ruHealth.totalCount > 0 && (
+          <Badge
+            variant={
+              ruHealth.verdict === 'OK'
+                ? 'success'
+                : ruHealth.verdict === 'BLOCKED'
+                  ? 'destructive'
+                  : 'warning'
+            }
+            className="font-mono text-[10px]"
+            title={isRu ? 'Доступность ноды из РФ' : 'RU reachability'}
+          >
+            RU {ruHealth.okCount}/{ruHealth.totalCount}
           </Badge>
         )}
 

@@ -57,7 +57,7 @@ const NodeRevisionsPanel = lazy(() =>
     default: m.NodeRevisionsPanel,
   })),
 );
-import { clientsApi, coresApi, getApiErrorMessage, monitoringApi, nodesApi } from '@/lib/api';
+import { clientsApi, coresApi, getApiErrorMessage, monitoringApi, nodesApi, probesApi } from '@/lib/api';
 import { PROTOCOL_COLORS, cn, formatBps, formatBytes, formatDateTime } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
@@ -313,6 +313,36 @@ export function NodeDetailPage() {
       }),
   });
 
+  const nodeHealthQuery = useQuery({
+    queryKey: ['probe-node-health'],
+    queryFn: () => probesApi.nodeHealth(),
+    staleTime: 60_000,
+  });
+  const ruHealth = useMemo(
+    () => (nodeHealthQuery.data?.nodes ?? []).find((h) => h.nodeId === id),
+    [nodeHealthQuery.data, id],
+  );
+
+  const ruCheckMut = useMutation({
+    mutationFn: () => probesApi.ruCheck(id),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['probe-node-health'] });
+      qc.invalidateQueries({ queryKey: ['probe-matrix'] });
+      const first = res.nodes[0];
+      toast({
+        title: isRu ? 'RU-проверка завершена' : 'RU reachability check done',
+        description: first ? `${first.okCount}/${first.totalCount} (${first.verdict})` : undefined,
+        variant: 'success',
+      });
+    },
+    onError: (err) =>
+      toast({
+        title: isRu ? 'Ошибка RU-проверки' : 'RU check failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      }),
+  });
+
   const revokeMtlsMut = useMutation({
     mutationFn: () => nodesApi.revokeMtlsCert(id),
     onSuccess: () => {
@@ -530,6 +560,21 @@ export function NodeDetailPage() {
                     {node.status}
                   </Badge>
                 )}
+                {ruHealth && ruHealth.totalCount > 0 && (
+                  <Badge
+                    variant={
+                      ruHealth.verdict === 'OK'
+                        ? 'success'
+                        : ruHealth.verdict === 'BLOCKED'
+                          ? 'destructive'
+                          : 'warning'
+                    }
+                    className="font-mono text-[10px]"
+                    title={isRu ? 'Доступность из РФ' : 'RU reachability'}
+                  >
+                    RU {ruHealth.okCount}/{ruHealth.totalCount} · {ruHealth.verdict}
+                  </Badge>
+                )}
                 {node?.arch && (
                   <Badge variant="outline" className="font-mono text-[10px]">
                     {node.arch}
@@ -579,6 +624,14 @@ export function NodeDetailPage() {
               onClick={() => controlMut.mutate('check')}
             >
               <Activity className="h-4 w-4 text-primary" /> {isRu ? 'Проверить' : 'Check'}
+            </Button>
+            <Button
+              size="sm"
+              variant="outline"
+              loading={ruCheckMut.isPending}
+              onClick={() => ruCheckMut.mutate()}
+            >
+              <Globe className="h-4 w-4 text-sky-400" /> {isRu ? 'RU Check' : 'RU Check'}
             </Button>
             <Button
               size="sm"

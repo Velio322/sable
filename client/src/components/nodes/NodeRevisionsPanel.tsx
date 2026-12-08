@@ -12,6 +12,7 @@ export function NodeRevisionsPanel({ nodeId }: { nodeId: string }) {
   const isRu = useUiStore((s) => s.language) === 'ru';
   const qc = useQueryClient();
   const [selectedRevId, setSelectedRevId] = useState<string | null>(null);
+  const [diffView, setDiffView] = useState<'unified' | 'split'>('unified');
   const [autoRollback, setAutoRollback] = useState(true);
   const [confirmRollbackRev, setConfirmRollbackRev] = useState<{ id: string; rev: number } | null>(null);
   const [canaryResult, setCanaryResult] = useState<Awaited<ReturnType<typeof revisionsApi.canaryApply>> | null>(null);
@@ -241,25 +242,122 @@ export function NodeRevisionsPanel({ nodeId }: { nodeId: string }) {
                 ))}
               </div>
 
+              <div className="flex items-center justify-between gap-2">
+                <div className="text-xs font-medium text-muted-foreground">
+                  {isRu ? 'Изменения конфига' : 'Config Diff'} ({diffQuery.data.diffLines.length})
+                </div>
+                <div className="inline-flex rounded-md border border-border/70 bg-muted/30 p-0.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => setDiffView('unified')}
+                    className={`px-2 py-0.5 rounded ${diffView === 'unified' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'}`}
+                  >
+                    Unified
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setDiffView('split')}
+                    className={`px-2 py-0.5 rounded ${diffView === 'split' ? 'bg-background text-foreground shadow-sm' : 'text-muted-foreground'}`}
+                  >
+                    Side-by-Side
+                  </button>
+                </div>
+              </div>
               <div className="rack-inset max-h-[360px] overflow-auto p-2.5 font-mono text-[11px] leading-relaxed">
                 {diffQuery.data.diffLines.length === 0 ? (
                   <div className="text-muted-foreground">
                     {isRu ? 'Нет отличий по строкам от предыдущего снимка.' : 'No line differences vs previous snapshot.'}
                   </div>
-                ) : (
+                ) : diffView === 'unified' ? (
                   diffQuery.data.diffLines.slice(0, 300).map((d, idx) => (
                     <div
                       key={idx}
-                      className={
+                      className={`flex items-start gap-2 px-1 ${
                         d.kind === 'added'
                           ? 'bg-emerald-500/10 text-emerald-300'
-                          : 'bg-destructive/10 text-red-300'
-                      }
+                          : d.kind === 'removed'
+                            ? 'bg-destructive/10 text-red-300'
+                            : 'text-muted-foreground/80'
+                      }`}
                     >
-                      {d.kind === 'added' ? '+ ' : '- '}
-                      {d.line}
+                      <span className="w-8 shrink-0 text-right opacity-50 select-none">
+                        {d.oldLine ?? ''}
+                      </span>
+                      <span className="w-8 shrink-0 text-right opacity-50 select-none">
+                        {d.newLine ?? ''}
+                      </span>
+                      <span className="w-3 shrink-0 select-none">
+                        {d.kind === 'added' ? '+' : d.kind === 'removed' ? '-' : ' '}
+                      </span>
+                      <span className="whitespace-pre-wrap break-all">{d.line}</span>
                     </div>
                   ))
+                ) : (
+                  (() => {
+                    const lines = diffQuery.data.diffLines.slice(0, 300);
+                    const rows: Array<{
+                      left?: { num?: number | null; text: string; kind: 'context' | 'removed' };
+                      right?: { num?: number | null; text: string; kind: 'context' | 'added' };
+                    }> = [];
+                    let i = 0;
+                    while (i < lines.length) {
+                      const cur = lines[i];
+                      if (cur.kind === 'context') {
+                        rows.push({
+                          left: { num: cur.oldLine, text: cur.line, kind: 'context' },
+                          right: { num: cur.newLine, text: cur.line, kind: 'context' },
+                        });
+                        i += 1;
+                      } else if (cur.kind === 'removed') {
+                        const removedBatch: typeof lines = [];
+                        while (i < lines.length && lines[i].kind === 'removed') {
+                          removedBatch.push(lines[i]);
+                          i += 1;
+                        }
+                        const addedBatch: typeof lines = [];
+                        while (i < lines.length && lines[i].kind === 'added') {
+                          addedBatch.push(lines[i]);
+                          i += 1;
+                        }
+                        const maxLen = Math.max(removedBatch.length, addedBatch.length);
+                        for (let k = 0; k < maxLen; k += 1) {
+                          rows.push({
+                            left: removedBatch[k]
+                              ? { num: removedBatch[k].oldLine, text: removedBatch[k].line, kind: 'removed' }
+                              : undefined,
+                            right: addedBatch[k]
+                              ? { num: addedBatch[k].newLine, text: addedBatch[k].line, kind: 'added' }
+                              : undefined,
+                          });
+                        }
+                      } else {
+                        rows.push({
+                          right: { num: cur.newLine, text: cur.line, kind: 'added' },
+                        });
+                        i += 1;
+                      }
+                    }
+                    return rows.map((row, idx) => (
+                      <div key={idx} className="grid grid-cols-2 gap-2 border-b border-border/20 last:border-b-0">
+                        <div
+                          className={`flex items-start gap-1.5 px-1 ${
+                            row.left?.kind === 'removed' ? 'bg-destructive/10 text-red-300' : 'text-muted-foreground/80'
+                          }`}
+                        >
+                          <span className="w-7 shrink-0 text-right opacity-50 select-none">{row.left?.num ?? ''}</span>
+                          <span className="whitespace-pre-wrap break-all">{row.left?.text ?? ''}</span>
+                        </div>
+                        <div
+                          className={`flex items-start gap-1.5 px-1 ${
+                            row.right?.kind === 'added' ? 'bg-emerald-500/10 text-emerald-300' : 'text-muted-foreground/80'
+                          }`}
+                        >
+                          <span className="w-7 shrink-0 text-right opacity-50 select-none">{row.right?.num ?? ''}</span>
+                          <span className="whitespace-pre-wrap break-all">{row.right?.text ?? ''}</span>
+                        </div>
+                      </div>
+                    ));
+                  })()
                 )}
               </div>
             </div>

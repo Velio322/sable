@@ -61,7 +61,7 @@ import { NodeBladeCard } from '@/components/nodes/NodeBladeCard';
 import { NodeLogViewer } from '@/components/nodes/NodeLogViewer';
 import { NodeInstallModal, type NodeInstallInitialData } from '@/components/nodes/NodeInstallModal';
 import { MeterBar, formatUptime, latencyBadgeClass } from '@/components/nodes/NodeTelemetryPrimitives';
-import { getApiErrorMessage, nodesApi } from '@/lib/api';
+import { getApiErrorMessage, nodesApi, probesApi } from '@/lib/api';
 import { PROTOCOL_COLORS, cn, formatBytes, generateNodeSecret } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
@@ -156,6 +156,40 @@ export function NodesPage() {
     queryKey: ['nodes'],
     queryFn: () => nodesApi.list(),
     refetchInterval: 15_000,
+  });
+
+  const nodeHealthQuery = useQuery({
+    queryKey: ['probe-node-health'],
+    queryFn: () => probesApi.nodeHealth(),
+    staleTime: 60_000,
+  });
+
+  const nodeHealthMap = useMemo(() => {
+    const map = new Map<string, { okCount: number; blockedCount: number; totalCount: number; verdict: string }>();
+    for (const h of nodeHealthQuery.data?.nodes ?? []) {
+      map.set(h.nodeId, h);
+    }
+    return map;
+  }, [nodeHealthQuery.data]);
+
+  const ruCheckMut = useMutation({
+    mutationFn: (nodeId?: string) => probesApi.ruCheck(nodeId),
+    onSuccess: (res) => {
+      qc.invalidateQueries({ queryKey: ['probe-node-health'] });
+      qc.invalidateQueries({ queryKey: ['probe-matrix'] });
+      toast({
+        title: isRu ? 'RU-проверка завершена' : 'RU reachability check done',
+        description: res.nodes.map((n) => `${n.nodeName}: ${n.okCount}/${n.totalCount} (${n.verdict})`).join(' · '),
+        variant: 'success',
+      });
+    },
+    onError: (err) => {
+      toast({
+        title: isRu ? 'Ошибка RU-проверки' : 'RU check failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    },
   });
 
   const fleetStats = useMemo(() => {
@@ -486,6 +520,13 @@ export function NodesPage() {
                   <Activity className="h-3.5 w-3.5" />
                   <span>{isRu ? 'Проверить все ноды' : 'Check All Nodes'}</span>
                 </DropdownMenuItem>
+                <DropdownMenuItem
+                  disabled={nodes.length === 0 || ruCheckMut.isPending}
+                  onClick={() => ruCheckMut.mutate(undefined)}
+                >
+                  <RefreshCw className={`h-3.5 w-3.5 text-sky-400 ${ruCheckMut.isPending ? 'animate-spin' : ''}`} />
+                  <span>{isRu ? 'Проверить все из РФ' : 'RU Check All'}</span>
+                </DropdownMenuItem>
                 {fleetStats.outdated > 0 && (
                   <DropdownMenuItem
                     disabled={upgradingAll}
@@ -672,6 +713,7 @@ export function NodesPage() {
               node={n}
               isRu={isRu}
               busyAction={busyAction?.id === n.id ? busyAction.action : null}
+              ruHealth={nodeHealthMap.get(n.id)}
               onAction={(id, action) => {
                 if (action === 'delete') {
                   setConfirmDeleteNode({ id, name: n.name });
@@ -682,6 +724,7 @@ export function NodesPage() {
               onEdit={openEdit}
               onOpenInstall={openInstallCmd}
               onOpenLogs={setLogsNode}
+              onRuCheck={(nid) => ruCheckMut.mutate(nid)}
             />
           ))}
         </div>

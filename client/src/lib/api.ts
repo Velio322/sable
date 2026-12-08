@@ -407,6 +407,81 @@ export const clientsApi = {
     const { data } = await api.get(`/clients/${id}/subscription-diagnostics`);
     return data;
   },
+  triage: async (id: string): Promise<{
+    client: {
+      id: string;
+      username: string;
+      uuid: string;
+      subUrl: string;
+      banned: boolean;
+      restrictionReason?: string | null;
+      trafficLimit: number;
+      usedTraffic: number;
+      expireAt?: string | null;
+    };
+    nodes: Array<{
+      id: string;
+      name: string;
+      host: string;
+      status: string;
+      lastPingMs?: number | null;
+      ruHealth: {
+        okCount: number;
+        blockedCount: number;
+        totalCount: number;
+        verdict: string;
+        blockedIsps: string[];
+        lastCheckedAt?: string | null;
+      };
+      inbounds: Array<{
+        id: string;
+        tag: string;
+        protocol: string;
+        port: number;
+        sni: string;
+        active: boolean;
+      }>;
+      relays: Array<{
+        id: string;
+        name: string;
+        entryNodeId: string;
+        entryPort: number;
+        sni: string;
+        status: string;
+      }>;
+    }>;
+    suggestedRelay?: {
+      name: string;
+      entryNodeId: string;
+      entryNodeName: string;
+      entryNodeHost: string;
+      entryPort: number;
+      exitNodeId: string;
+      exitNodeName: string;
+      exitInboundId: string;
+      exitHost: string;
+      exitPort: number;
+      sni: string;
+    } | null;
+    devices: Array<{
+      id: string;
+      hwid: string;
+      os?: string | null;
+      model?: string | null;
+      ip?: string | null;
+      lastSeenAt: string;
+    }>;
+    recentSubRequests: Array<{
+      userAgent?: string | null;
+      clientIp?: string | null;
+      format?: string | null;
+      status?: number | null;
+      createdAt: string;
+    }>;
+  }> => {
+    const { data } = await api.get(`/clients/${id}/triage`);
+    return data;
+  },
   create: async (payload: Record<string, unknown>): Promise<Client & { password?: string }> => {
     const { data } = await api.post<Client & { password?: string }>('/clients', payload);
     return data;
@@ -1751,7 +1826,12 @@ export const revisionsApi = {
     summary: { added: string[]; removed: string[]; changed: string[] };
     currentPretty: string;
     previousPretty: string;
-    diffLines: Array<{ kind: 'added' | 'removed'; line: string }>;
+    diffLines: Array<{
+      kind: 'context' | 'added' | 'removed';
+      oldLine?: number | null;
+      newLine?: number | null;
+      line: string;
+    }>;
   }> => {
     const { data } = await api.get(`/nodes/${nodeId}/revisions/${revId}`);
     return data;
@@ -1847,6 +1927,39 @@ export const probesApi = {
   },
   deleteFailoverRule: async (id: string): Promise<void> => {
     await api.delete(`/probes/failover-rules/${id}`);
+  },
+  nodeHealth: async (): Promise<{
+    nodes: Array<{
+      nodeId: string;
+      nodeName: string;
+      host: string;
+      panelStatus: string;
+      okCount: number;
+      blockedCount: number;
+      totalCount: number;
+      verdict: string;
+      blockedIsps: string[];
+      lastCheckedAt?: string | null;
+    }>;
+  }> => {
+    const { data } = await api.get('/probes/node-health');
+    return data;
+  },
+  ruCheck: async (nodeId?: string): Promise<{
+    checkedAt: string;
+    nodes: Array<{
+      nodeId: string;
+      nodeName: string;
+      host: string;
+      okCount: number;
+      blockedCount: number;
+      totalCount: number;
+      verdict: string;
+      vantages?: Array<{ vantage: string; status: string; rttMs?: number | null }>;
+    }>;
+  }> => {
+    const { data } = await api.post('/probes/ru-check', nodeId ? { nodeId } : {});
+    return data;
   },
 };
 
@@ -1995,6 +2108,22 @@ export const tmaApi = {
     checks: Array<{ name: string; panelStatus: string; tcp443Ok: boolean; rttMs: number }>;
   }> => {
     const { data } = await axios.post('/api/v1/tma/diagnose', {}, { headers: { Authorization: `Bearer ${tmaToken}` } });
+    return data;
+  },
+  reportIsp: async (
+    tmaToken: string,
+    payload: { isp: string; nodeId?: string; symptom?: string },
+  ): Promise<{
+    recorded: boolean;
+    isp: string;
+    ispSubUrl: string;
+    happUrl: string;
+    recommendedServer?: string | null;
+    message: string;
+  }> => {
+    const { data } = await axios.post('/api/v1/tma/report-isp', payload, {
+      headers: { Authorization: `Bearer ${tmaToken}` },
+    });
     return data;
   },
 };

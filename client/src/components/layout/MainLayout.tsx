@@ -28,6 +28,7 @@ import { CommandPalette } from '@/components/layout/CommandPalette';
 import { CopilotDrawer } from '@/components/layout/CopilotDrawer';
 import { NotificationCenter } from '@/components/layout/NotificationCenter';
 import { OpsTickerBar } from '@/components/layout/OpsTickerBar';
+import { ClientTriageDrawer } from '@/components/triage/ClientTriageDrawer';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTranslation } from '@/lib/i18n';
 import { useAuthStore, usePublicConfigStore, useUiStore } from '@/lib/store';
@@ -89,6 +90,7 @@ export function MainLayout() {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
   const [copilotOpen, setCopilotOpen] = useState(false);
+  const [triageClientId, setTriageClientId] = useState<string | null>(null);
 
   const nodesQuery = useQuery({
     queryKey: ['nodes'],
@@ -146,6 +148,52 @@ export function MainLayout() {
     window.addEventListener('keydown', handleSlash);
     return () => window.removeEventListener('keydown', handleSlash);
   }, []);
+
+  useEffect(() => {
+    let gArmed = false;
+    let timer: number | undefined;
+    const routes: Record<string, string> = {
+      n: '/nodes',
+      c: '/clients',
+      i: '/inbounds',
+      h: '/hosts',
+      m: '/monitoring',
+      l: '/logs',
+      s: '/settings',
+      o: '/',
+    };
+    const onChord = (e: KeyboardEvent) => {
+      if (e.metaKey || e.ctrlKey || e.altKey || e.shiftKey) return;
+      const target = e.target as HTMLElement | null;
+      const tag = target?.tagName;
+      if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable) {
+        return;
+      }
+      const key = e.key.toLowerCase();
+      if (!gArmed) {
+        if (key === 'g') {
+          gArmed = true;
+          if (timer) window.clearTimeout(timer);
+          timer = window.setTimeout(() => {
+            gArmed = false;
+          }, 900);
+        }
+        return;
+      }
+      gArmed = false;
+      if (timer) window.clearTimeout(timer);
+      const dest = routes[key];
+      if (dest) {
+        e.preventDefault();
+        navigate(dest);
+      }
+    };
+    window.addEventListener('keydown', onChord);
+    return () => {
+      window.removeEventListener('keydown', onChord);
+      if (timer) window.clearTimeout(timer);
+    };
+  }, [navigate]);
 
   const breadcrumbs = useMemo(() => {
     const parts = location.pathname.split('/').filter(Boolean);
@@ -316,8 +364,10 @@ export function MainLayout() {
         open={commandOpen}
         onOpenChange={setCommandOpen}
         onOpenCopilot={() => setCopilotOpen(true)}
+        onOpenTriage={(id) => setTriageClientId(id)}
       />
       <CopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
+      <ClientTriageDrawer clientId={triageClientId} onClose={() => setTriageClientId(null)} />
     </div>
   );
 }

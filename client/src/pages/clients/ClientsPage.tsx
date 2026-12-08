@@ -41,6 +41,7 @@ import { SubscriptionModal } from '@/components/modals/SubscriptionModal';
 import { CsvImportModal } from '@/components/modals/CsvImportModal';
 import { MigratePanelModal } from '@/components/modals/MigratePanelModal';
 import { BulkAssignNodesModal } from '@/components/modals/BulkAssignNodesModal';
+import { ClientTriageDrawer } from '@/components/triage/ClientTriageDrawer';
 import { ClientRow } from '@/pages/clients/components/ClientRow';
 import { ClientBladeCard } from '@/pages/clients/components/ClientBladeCard';
 import { clientsApi, dashboardApi, getApiErrorMessage, nodesApi, plansApi, publicConfigApi } from '@/lib/api';
@@ -98,6 +99,7 @@ export function ClientsPage() {
   const [editingClient, setEditingClient] = useState<Client | null>(null);
   const [editingTab, setEditingTab] = useState<EditClientTab>('profile');
   const [subClient, setSubClient] = useState<Client | null>(null);
+  const [triageClientId, setTriageClientId] = useState<string | null>(null);
 
   const [debouncedSearch, setDebouncedSearch] = useState(search);
   useEffect(() => {
@@ -901,6 +903,7 @@ export function ClientsPage() {
               onResetTraffic={() => resetMut.mutate(client.id)}
               onToggleBan={() => banMut.mutate(client.id)}
               onDelete={() => setConfirmDeleteClient(client)}
+              onOpenTriage={() => setTriageClientId(client.id)}
             />
           ))}
         </div>
@@ -947,6 +950,7 @@ export function ClientsPage() {
                       onResetTraffic={() => resetMut.mutate(client.id)}
                       onToggleBan={() => banMut.mutate(client.id)}
                       onDelete={() => setConfirmDeleteClient(client)}
+                      onOpenTriage={() => setTriageClientId(client.id)}
                     />
                   ))}
                 </tbody>
@@ -1045,6 +1049,7 @@ export function ClientsPage() {
         loading={bulkMut.isPending}
         onConfirm={() => bulkMut.mutate({ action: 'delete' })}
       />
+      <ClientTriageDrawer clientId={triageClientId} onClose={() => setTriageClientId(null)} />
     </div>
   );
 }
