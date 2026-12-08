@@ -63,7 +63,7 @@ pub async fn record_node_revision(
             "settings": r.try_get::<Value, _>("settings")?,
             "stream": r.try_get::<Value, _>("stream")?,
             "routing": r.try_get::<Value, _>("routing")?,
-            "sniffing": r.try_get::<Value, _>("sniffing")?,
+            "sniffing": r.try_get::<bool, _>("sniffing")?,
             "remark": r.try_get::<Option<String>, _>("remark")?,
             "enable": r.try_get::<bool, _>("enable")?,
         }));
@@ -315,7 +315,7 @@ async fn apply_snapshot_to_db(
             let settings = item.get("settings").cloned().unwrap_or_else(|| json!({}));
             let stream = item.get("stream").cloned().unwrap_or_else(|| json!({}));
             let routing = item.get("routing").cloned().unwrap_or_else(|| json!({}));
-            let sniffing = item.get("sniffing").cloned().unwrap_or_else(|| json!({}));
+            let sniffing = item.get("sniffing").and_then(Value::as_bool).unwrap_or(true);
             let enable = item.get("enable").and_then(Value::as_bool).unwrap_or(true);
             let port = item.get("port").and_then(Value::as_i64).unwrap_or(443) as i32;
 
@@ -328,7 +328,7 @@ async fn apply_snapshot_to_db(
             .bind(&settings)
             .bind(&stream)
             .bind(&routing)
-            .bind(&sniffing)
+            .bind(sniffing)
             .bind(enable)
             .bind(now)
             .bind(ib_id)
