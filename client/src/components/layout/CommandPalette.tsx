@@ -41,11 +41,12 @@ interface PaletteEntry {
 interface CommandPaletteProps {
   open: boolean;
   onOpenChange: (open: boolean) => void;
+  onOpenCopilot?: () => void;
 }
 
 const ADMIN_ROLES: UserRole[] = ['SUPER_ADMIN', 'ADMIN'];
 
-export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
+export function CommandPalette({ open, onOpenChange, onOpenCopilot }: CommandPaletteProps) {
   const { t } = useTranslation();
   const navigate = useNavigate();
   const user = useAuthStore((s) => s.user);
@@ -154,6 +155,20 @@ export function CommandPalette({ open, onOpenChange }: CommandPaletteProps) {
     }
 
     const actions: PaletteEntry[] = [
+      ...(onOpenCopilot
+        ? [
+            {
+              id: 'a-copilot',
+              group: 'actions' as const,
+              title: 'AI Ops Copilot (Ctrl+J)',
+              icon: Sparkles,
+              onSelect: () => {
+                onOpenChange(false);
+                onOpenCopilot();
+              },
+            },
+          ]
+        : []),
       {
         id: 'a-theme',
         group: 'actions',

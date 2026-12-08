@@ -113,6 +113,50 @@ pub(crate) fn mcp_tools_catalog() -> Vec<Value> {
                 }
             }
         }),
+        json!({
+            "name": "e2e_test_inbound",
+            "description": "Run live compatibility analysis and synthetic E2E Xray handshake test against an inbound.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "inboundId": { "type": "string" }
+                },
+                "required": ["inboundId"]
+            }
+        }),
+        json!({
+            "name": "sub_xray_client",
+            "description": "Dry-run a client's subscription pipeline for a simulated User-Agent/HWID and inspect SRR trace & compatibility warnings.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "clientId": { "type": "string" },
+                    "userAgent": { "type": "string" }
+                },
+                "required": ["clientId"]
+            }
+        }),
+        json!({
+            "name": "list_sni_relays",
+            "description": "List configured SNI-passthrough Entry->Exit relays and their status/latency.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "list_probe_blocks",
+            "description": "List recent ISP/ASN DPI probe reports and active autonomous failover rules.",
+            "inputSchema": { "type": "object", "properties": {}, "additionalProperties": false }
+        }),
+        json!({
+            "name": "list_node_revisions",
+            "description": "List config snapshots/revisions for a node.",
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "nodeId": { "type": "string" }
+                },
+                "required": ["nodeId"]
+            }
+        }),
     ]
 }
 
@@ -203,7 +247,7 @@ pub async fn handle_mcp(
     }
 }
 
-async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Value, String> {
+pub(crate) async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Value, String> {
     match name {
         "panel_overview" => {
             let total_clients: i64 = sqlx::query_scalar(r#"SELECT COUNT(*) FROM "Client""#)
@@ -481,6 +525,150 @@ async fn execute_tool(state: &AppState, name: &str, args: &Value) -> Result<Valu
             let results = sni_probe::scan_sni_candidates(&targets).await;
             serde_json::to_value(json!({ "results": results })).map_err(|e| e.to_string())
         }
+        "e2e_test_inbound" => {
+            let inbound_id = args
+                .get("inboundId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "inboundId is required".to_string())?;
+            valid_id(inbound_id).map_err(|e| e.to_string())?;
+            let report = crate::services::e2e_probe::run_e2e_handshake_test(state, inbound_id, None)
+                .await
+                .map_err(|e| e.to_string())?;
+            serde_json::to_value(report).map_err(|e| e.to_string())
+        }
+        "sub_xray_client" => {
+            let client_id = args
+                .get("clientId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "clientId is required".to_string())?;
+            let ua = args
+                .get("userAgent")
+                .and_then(Value::as_str)
+                .unwrap_or("tachyon-core/0.6.9");
+            valid_id(client_id).map_err(|e| e.to_string())?;
+            let ib_rows = sqlx::query(
+                r#"SELECT DISTINCT i.id, i.protocol, i.tag, i.settings, i.stream
+                   FROM "Inbound" i
+                   WHERE i.enable = true
+                     AND (
+                       EXISTS (SELECT 1 FROM "ClientInbound" ci WHERE ci."inboundId" = i.id AND ci."clientId" = $1 AND ci.enable = true)
+                       OR EXISTS (
+                         SELECT 1 FROM "ClientInternalSquad" cis
+                         JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+                         WHERE isi."inboundId" = i.id AND cis."clientId" = $1
+                       )
+                     )"#,
+            )
+            .bind(client_id)
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let mut compat = Vec::new();
+            for ir in ib_rows {
+                let db_p: crate::db::enums::DbProtocol = ir.try_get("protocol").map_err(|e| e.to_string())?;
+                let p = crate::db::enums::Protocol::from(db_p);
+                let st: Value = ir.try_get("settings").map_err(|e| e.to_string())?;
+                let sr: Value = ir.try_get("stream").map_err(|e| e.to_string())?;
+                let rep = crate::services::e2e_probe::analyze_inbound_compatibility(p, &st, &sr);
+                compat.push(json!({
+                    "inboundId": ir.try_get::<String, _>("id").unwrap_or_default(),
+                    "tag": ir.try_get::<String, _>("tag").unwrap_or_default(),
+                    "issues": rep.issues,
+                }));
+            }
+            Ok(json!({
+                "clientId": client_id,
+                "simulatedUserAgent": ua,
+                "inboundCompatibility": compat,
+            }))
+        }
+        "list_sni_relays" => {
+            let rows = sqlx::query(
+                r#"SELECT r.id, r.name, en.name AS entry_name, r."entryPort", r."exitHost", r."exitPort", r.sni, r.mode, r.status, r."lastLatencyMs"
+                   FROM "SniRelay" r JOIN "Node" en ON en.id = r."entryNodeId"
+                   ORDER BY r."createdAt" DESC"#,
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let list: Vec<Value> = rows
+                .into_iter()
+                .filter_map(|r| {
+                    Some(json!({
+                        "id": r.try_get::<String, _>("id").ok()?,
+                        "name": r.try_get::<String, _>("name").ok()?,
+                        "entryNode": r.try_get::<String, _>("entry_name").ok()?,
+                        "entryPort": r.try_get::<i32, _>("entryPort").ok()?,
+                        "exitHost": r.try_get::<String, _>("exitHost").ok()?,
+                        "exitPort": r.try_get::<i32, _>("exitPort").ok()?,
+                        "sni": r.try_get::<String, _>("sni").ok()?,
+                        "mode": r.try_get::<String, _>("mode").ok()?,
+                        "status": r.try_get::<String, _>("status").ok()?,
+                        "lastLatencyMs": r.try_get::<Option<i32>, _>("lastLatencyMs").ok().flatten(),
+                    }))
+                })
+                .collect();
+            Ok(json!({ "relays": list }))
+        }
+        "list_probe_blocks" => {
+            let reports = sqlx::query(
+                r#"SELECT p."probeSource", p.asn, p.isp, p."targetHost", p.status, p."rttMs", p.regime
+                   FROM "ProbeReport" p ORDER BY p."createdAt" DESC LIMIT 25"#,
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            let rules = sqlx::query(
+                r#"SELECT id, name, "matchAsn", "blockedNodeId", active, "autoTriggered" FROM "ProbeFailoverRule""#,
+            )
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "recentReports": reports.into_iter().filter_map(|r| Some(json!({
+                    "source": r.try_get::<String, _>("probeSource").ok()?,
+                    "asn": r.try_get::<Option<String>, _>("asn").ok().flatten(),
+                    "targetHost": r.try_get::<String, _>("targetHost").ok()?,
+                    "status": r.try_get::<String, _>("status").ok()?,
+                    "rttMs": r.try_get::<Option<f64>, _>("rttMs").ok().flatten(),
+                }))).collect::<Vec<_>>(),
+                "failoverRules": rules.into_iter().filter_map(|r| Some(json!({
+                    "id": r.try_get::<String, _>("id").ok()?,
+                    "name": r.try_get::<String, _>("name").ok()?,
+                    "matchAsn": r.try_get::<Option<String>, _>("matchAsn").ok().flatten(),
+                    "active": r.try_get::<bool, _>("active").ok()?,
+                    "autoTriggered": r.try_get::<bool, _>("autoTriggered").ok()?,
+                }))).collect::<Vec<_>>(),
+            }))
+        }
+        "list_node_revisions" => {
+            let node_id = args
+                .get("nodeId")
+                .and_then(Value::as_str)
+                .ok_or_else(|| "nodeId is required".to_string())?;
+            valid_id(node_id).map_err(|e| e.to_string())?;
+            let rows = sqlx::query(
+                r#"SELECT id, revision, "actorName", reason, "canaryStatus", "createdAt"
+                   FROM "NodeConfigRevision" WHERE "nodeId" = $1 ORDER BY revision DESC LIMIT 20"#,
+            )
+            .bind(node_id)
+            .fetch_all(&state.db)
+            .await
+            .map_err(|e| e.to_string())?;
+            Ok(json!({
+                "revisions": rows.into_iter().filter_map(|r| {
+                    let ts: chrono::NaiveDateTime = r.try_get("createdAt").ok()?;
+                    Some(json!({
+                        "id": r.try_get::<String, _>("id").ok()?,
+                        "revision": r.try_get::<i32, _>("revision").ok()?,
+                        "actorName": r.try_get::<Option<String>, _>("actorName").ok().flatten(),
+                        "reason": r.try_get::<Option<String>, _>("reason").ok().flatten(),
+                        "canaryStatus": r.try_get::<String, _>("canaryStatus").ok()?,
+                        "createdAt": crate::db::ts::format_iso(&ts),
+                    }))
+                }).collect::<Vec<_>>()
+            }))
+        }
         other => Err(format!("Unknown MCP tool: {other}")),
     }
 }
@@ -490,9 +678,9 @@ mod tests {
     use super::*;
 
     #[test]
-    fn mcp_catalog_exposes_10_valid_tools_and_initialize() {
+    fn mcp_catalog_exposes_15_valid_tools_and_initialize() {
         let tools = mcp_tools_catalog();
-        assert_eq!(tools.len(), 10);
+        assert_eq!(tools.len(), 15);
         for t in &tools {
             assert!(t.get("name").and_then(Value::as_str).is_some());
             assert!(t.get("inputSchema").is_some());

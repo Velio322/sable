@@ -1,5 +1,5 @@
 import { useState } from 'react';
-import { Activity, KeyRound, RefreshCw, Sparkles } from 'lucide-react';
+import { Activity, AlertTriangle, KeyRound, RefreshCw, Sparkles, Wrench } from 'lucide-react';
 import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -856,8 +856,54 @@ export function TabSecurity({ form, onChange }: TabSecurityProps) {
   }
 
   // securityMode === 'xray'
+  const compatWarnings: Array<{ msg: string; fix?: () => void }> = [];
+  if (form.security === 'reality' && form.mldsa65Seed.trim()) {
+    compatWarnings.push({
+      msg: isRu
+        ? 'mldsa65Seed включён: OpenWrt (tachyon-core), sing-box и Clash получат EOF при Reality-рукопожатии.'
+        : 'mldsa65Seed is set: OpenWrt (tachyon-core), sing-box & Clash will hit EOF on Reality handshake.',
+      fix: () => onChange({ mldsa65Seed: '', mldsa65Verify: '' }),
+    });
+  }
+  if (form.network === 'xhttp' && form.xhttpMode === 'stream-one') {
+    compatWarnings.push({
+      msg: isRu
+        ? "Режим XHTTP 'stream-one' несовместим с клиентами 'packet-up' (OpenWrt / sing-box). Рекомендуется 'auto'."
+        : "XHTTP mode 'stream-one' fails for 'packet-up' clients (OpenWrt / sing-box). Recommended: 'auto'.",
+      fix: () => onChange({ xhttpMode: 'auto' }),
+    });
+  }
+  if (form.vlessDecryption.trim() && form.vlessDecryption.trim().toLowerCase() !== 'none') {
+    compatWarnings.push({
+      msg: isRu
+        ? 'VLESS Encryption поддерживается только в Xray 26+ и пропускается в подписках sing-box / OpenWrt.'
+        : 'VLESS Encryption requires Xray 26+ and is skipped in sing-box / OpenWrt subscriptions.',
+    });
+  }
+
   return (
     <div className="space-y-4">
+      {compatWarnings.length > 0 && (
+        <div className="space-y-2 rounded-lg border border-amber-500/40 bg-amber-500/10 p-3 text-xs">
+          <div className="flex items-center gap-1.5 font-semibold text-amber-300">
+            <AlertTriangle className="h-4 w-4" />
+            <span>
+              {isRu ? 'Предупреждения совместимости клиентов' : 'Client Compatibility Warnings'}
+            </span>
+          </div>
+          {compatWarnings.map((w, i) => (
+            <div key={i} className="flex flex-wrap items-center justify-between gap-2">
+              <span className="text-muted-foreground">{w.msg}</span>
+              {w.fix && (
+                <Button type="button" size="sm" variant="outline" onClick={w.fix}>
+                  <Wrench className="mr-1 h-3 w-3" />
+                  {isRu ? 'Исправить' : 'Fix'}
+                </Button>
+              )}
+            </div>
+          ))}
+        </div>
+      )}
       <div className="space-y-1.5">
         <Label>{isRu ? 'Шифрование потока (Security)' : 'Stream Security'}</Label>
         <Select

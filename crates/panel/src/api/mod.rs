@@ -6,6 +6,7 @@ pub mod branding;
 pub mod clients;
 pub mod common;
 pub mod config_transfer;
+pub mod copilot;
 pub mod dashboard;
 pub mod hosts;
 pub mod inbounds;
@@ -24,12 +25,17 @@ pub mod openapi;
 pub mod passkeys;
 pub mod plans;
 pub mod plugins;
+pub mod probes;
 pub mod public_config;
+pub mod relays;
 pub mod resellers;
+pub mod revisions;
 pub mod routing;
+pub mod routing_profiles;
 pub mod rules_cache;
 pub mod sessions_explorer;
 pub mod settings;
+pub mod slipstream;
 pub mod squads;
 pub mod srh;
 pub mod static_files;
@@ -38,6 +44,7 @@ pub mod sub_page;
 pub mod templates;
 pub mod tg_bot;
 pub mod tg_oauth;
+pub mod tma;
 pub mod twofa;
 pub mod users;
 pub mod webhooks;
@@ -87,7 +94,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/users", users::router())
         .nest("/clients", clients::router())
         .nest("/nodes/self", node_api::router())
-        .nest("/nodes", nodes::router())
+        .nest("/nodes", nodes::router().merge(revisions::router()))
         .nest("/inbounds", inbounds::router())
         .nest("/dashboard", dashboard::router())
         .nest("/resellers", resellers::router())
@@ -109,6 +116,12 @@ pub fn router(state: AppState) -> Router {
         .nest("/network", network_tools::router())
         .nest("/awg", awg::router())
         .nest("/plugins", plugins::router())
+        .nest("/relays", relays::router())
+        .nest("/probes", probes::router())
+        .nest("/slipstream", slipstream::router())
+        .nest("/routing-profiles", routing_profiles::router())
+        .nest("/tma", tma::router())
+        .nest("/copilot", copilot::router())
         .nest("/telegram", tg_bot::router())
         .nest("/logs", logs::router())
         .nest("/inspector", srh::router())

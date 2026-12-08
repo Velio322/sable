@@ -1,11 +1,11 @@
-use crate::api::common::valid_id;
+use crate::api::common::{valid_id, AppJson};
 use crate::audit::{self, AuditEntry};
 use crate::auth::extract::AuthUser;
 use crate::cache::CachedSubscription;
 use crate::db::enums::{DbProtocol, Protocol};
 use crate::error::{AppError, AppResult};
 use crate::net::{user_agent, ClientIp};
-use crate::services::{enforcement, protocol_credentials};
+use crate::services::{e2e_probe, enforcement, protocol_credentials};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{header, HeaderMap, HeaderName, HeaderValue, StatusCode};
@@ -521,7 +521,37 @@ fn build_singbox_render_options(
         remote_dns_type: (!delivery.remote_dns_type.trim().is_empty())
             .then(|| delivery.remote_dns_type.trim().to_string()),
         routing_preset: Some(preset),
+        ..SingboxRenderOptions::default()
     }
+}
+
+async fn load_singbox_options_with_profile(
+    state: &AppState,
+    delivery: &SubDeliverySettings,
+    external_squad_id: Option<&str>,
+) -> SingboxRenderOptions {
+    let mut opts = build_singbox_render_options(&state.cfg.sub_url, delivery);
+    let row = sqlx::query(
+        r#"SELECT "directDomains", "proxyDomains", "blockDomains", "wifiSsidDirect", "proxyIcmp"
+           FROM "ClientRoutingProfile"
+           WHERE enabled = true AND ("externalSquadId" = $1 OR "externalSquadId" IS NULL)
+           ORDER BY CASE WHEN "externalSquadId" = $1 THEN 0 ELSE 1 END, "updatedAt" DESC
+           LIMIT 1"#,
+    )
+    .bind(external_squad_id.unwrap_or(""))
+    .fetch_optional(&state.db)
+    .await
+    .ok()
+    .flatten();
+
+    if let Some(r) = row {
+        opts.extra_direct_domains = r.try_get::<Vec<String>, _>("directDomains").unwrap_or_default();
+        opts.extra_proxy_domains = r.try_get::<Vec<String>, _>("proxyDomains").unwrap_or_default();
+        opts.extra_block_domains = r.try_get::<Vec<String>, _>("blockDomains").unwrap_or_default();
+        opts.wifi_ssid_direct = r.try_get::<Vec<String>, _>("wifiSsidDirect").unwrap_or_default();
+        opts.proxy_icmp = r.try_get::<bool, _>("proxyIcmp").unwrap_or(false);
+    }
+    opts
 }
 
 async fn load_srr_rules(state: &AppState) -> Vec<SrrRule> {
@@ -732,7 +762,7 @@ pub(crate) async fn load_client_entries_with_host_tags(
         .unwrap_or_else(|| vec!["VLESS".into(), "HYSTERIA2".into()]);
 
     let inbound_rows = sqlx::query(
-        r#"SELECT DISTINCT i.id, i.protocol, i.tag, i.port, i.settings, i.stream, n.host, i."createdAt"
+        r#"SELECT DISTINCT i.id, i."nodeId" AS node_id, i.protocol, i.tag, i.port, i.settings, i.stream, n.host, i."createdAt"
            FROM "Client" c
            JOIN "Inbound" i ON i.enable = true
            JOIN "Node" n ON n.id = i."nodeId"
@@ -848,9 +878,28 @@ pub(crate) async fn load_client_entries_with_host_tags(
         }
     }
 
+    let active_failovers: HashMap<String, Vec<String>> = {
+        let mut map: HashMap<String, Vec<String>> = HashMap::new();
+        if let Ok(frows) = sqlx::query(
+            r#"SELECT "blockedNodeId", COALESCE("fallbackHostTag", 'relay') AS tag
+               FROM "ProbeFailoverRule" WHERE enabled = true AND active = true"#,
+        )
+        .fetch_all(&state.db)
+        .await
+        {
+            for fr in frows {
+                if let (Ok(bn), Ok(tg)) = (fr.try_get::<String, _>("blockedNodeId"), fr.try_get::<String, _>("tag")) {
+                    map.entry(bn).or_default().push(tg);
+                }
+            }
+        }
+        map
+    };
+
     let mut entries: Vec<SubEntry> = Vec::new();
     for ir in inbound_rows {
         let iid: String = ir.try_get("id").unwrap_or_default();
+        let node_id_val: String = ir.try_get("node_id").unwrap_or_default();
         let db_proto: DbProtocol = match ir.try_get("protocol") {
             Ok(p) => p,
             Err(_) => continue,
@@ -902,6 +951,14 @@ pub(crate) async fn load_client_entries_with_host_tags(
                 if !filtered.is_empty() {
                     overrides = filtered;
                 }
+            }
+            if let Some(pref_tags) = active_failovers.get(&node_id_val) {
+                overrides.sort_by_key(|h| {
+                    let is_pref = h.tags.iter().any(|t| {
+                        pref_tags.iter().any(|pt| pt.eq_ignore_ascii_case(t)) || t.eq_ignore_ascii_case("relay")
+                    });
+                    if is_pref { 0 } else { 1 }
+                });
             }
             if let Ok(expanded) = expand_with_hosts(&[entry], &overrides) {
                 entries.extend(expanded);
@@ -1505,7 +1562,12 @@ pub(crate) async fn get_subscription(
         load_default_subscription_template(&state, effective_fmt).await
     };
 
-    let singbox_opts = build_singbox_render_options(&state.cfg.sub_url, &delivery);
+    let singbox_opts = load_singbox_options_with_profile(
+        &state,
+        &delivery,
+        external_squad_id.as_deref(),
+    )
+    .await;
     let rendered = match SubscriptionRenderer::render_with_options(
         &entries,
         &info,
@@ -1804,6 +1866,308 @@ async fn get_happ_encrypted(
     res.headers_mut()
         .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     Ok(res)
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SubXrayReq {
+    pub user_agent: Option<String>,
+    pub format: Option<String>,
+    pub ip: Option<String>,
+    pub hwid: Option<String>,
+    pub device_os: Option<String>,
+    pub device_model: Option<String>,
+    pub external_squad_id: Option<String>,
+}
+
+pub async fn sub_xray_client(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    AppJson(body): AppJson<SubXrayReq>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    valid_id(&id)?;
+
+    let row = sqlx::query(
+        r#"SELECT c.id, c.username, c.uuid, c."subToken", c."trafficLimit", c."usedTraffic",
+                  c."uploadTraffic", c."downloadTraffic", c."expireAt", c.protocols,
+                  c."deviceLimit", c."externalSquadId",
+                  p."hwidLimit" AS plan_hwid_limit
+           FROM "Client" c
+           LEFT JOIN "Plan" p ON p.id = c."planId"
+           WHERE c.id = $1"#,
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Client not found"))?;
+
+    let username: String = row.try_get("username")?;
+    let uuid: String = row.try_get("uuid")?;
+    let traffic_limit: i64 = row.try_get("trafficLimit")?;
+    let upload_traffic: i64 = row.try_get("uploadTraffic").unwrap_or(0);
+    let download_traffic: i64 = row.try_get("downloadTraffic").unwrap_or(0);
+    let expire_at: Option<NaiveDateTime> = row.try_get("expireAt")?;
+    let protocols_val: Value = row.try_get("protocols")?;
+    let device_limit = row
+        .try_get::<Option<i32>, _>("deviceLimit")?
+        .or_else(|| row.try_get::<Option<i32>, _>("plan_hwid_limit").ok().flatten());
+    let ext_squad_id = body
+        .external_squad_id
+        .clone()
+        .or_else(|| row.try_get::<Option<String>, _>("externalSquadId").ok().flatten());
+
+    let ua_str = body
+        .user_agent
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .unwrap_or("tachyon-core/0.6.9");
+    let raw_flag = body
+        .format
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty());
+    let format = SubFormat::detect(raw_flag, Some(ua_str))
+        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    let profile = detect_client_from_ua(ua_str);
+
+    let delivery = load_sub_delivery_settings(&state).await;
+    let srr_rules = load_srr_rules(&state).await;
+    let hwid_str = body
+        .hwid
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| is_valid_hwid(s))
+        .map(ToString::to_string);
+
+    let mut hdr_map = BTreeMap::new();
+    if let Some(ref dos) = body.device_os {
+        hdr_map.insert("x-device-os".to_string(), dos.clone());
+    }
+    if let Some(ref dmod) = body.device_model {
+        hdr_map.insert("x-device-model".to_string(), dmod.clone());
+    }
+    if let Some(ref hw) = hwid_str {
+        hdr_map.insert("x-hwid".to_string(), hw.clone());
+    }
+    let srr_ctx = SrrContext {
+        user_agent: ua_str.to_string(),
+        headers: hdr_map,
+        client_ip: Some(body.ip.clone().unwrap_or_else(|| "127.0.0.1".to_string())),
+        hwid: hwid_str.clone(),
+    };
+
+    // Trace each SRR rule individually
+    let srr_trace: Vec<Value> = srr_rules
+        .iter()
+        .map(|rule| {
+            let single = [rule.clone()];
+            let dec = subscription::evaluate_srr(&srr_ctx, &single);
+            let matched = !dec.matched_rule_ids.is_empty();
+            json!({
+                "id": rule.id,
+                "name": rule.name,
+                "priority": rule.priority,
+                "matched": matched,
+                "action": format!("{:?}", rule.action),
+                "dropSocket": dec.socket_drop,
+                "rejectStatus": dec.early_status,
+                "overrideFormat": dec.override_format.map(|f| format!("{f:?}")),
+                "templateId": dec.template_id,
+            })
+        })
+        .collect();
+    let final_decision = subscription::evaluate_srr(&srr_ctx, &srr_rules);
+
+    // Simulate HWID check without DB mutation
+    let existing_devices: i64 = sqlx::query_scalar(
+        r#"SELECT COUNT(*) FROM "Device" WHERE "clientId" = $1"#,
+    )
+    .bind(&id)
+    .fetch_one(&state.db)
+    .await?;
+    let hwid_already_bound = if let Some(ref h) = hwid_str {
+        sqlx::query_scalar::<_, String>(
+            r#"SELECT id FROM "Device" WHERE "clientId" = $1 AND hwid = $2"#,
+        )
+        .bind(&id)
+        .bind(h)
+        .fetch_optional(&state.db)
+        .await?
+        .is_some()
+    } else {
+        false
+    };
+    let hwid_would_allow = match device_limit {
+        Some(lim) if lim > 0 => {
+            if hwid_str.is_none() && delivery.require_hwid {
+                false
+            } else {
+                hwid_already_bound || existing_devices < i64::from(lim)
+            }
+        }
+        _ => true,
+    };
+
+    let mut ext_host_tags: Vec<String> = Vec::new();
+    let mut ext_custom_headers: Vec<(String, String)> = Vec::new();
+    let mut ext_template_id: Option<String> = None;
+    let mut ext_squad_name: Option<String> = None;
+    if let Some(ref esq_id) = ext_squad_id {
+        if let Ok(Some(erow)) = sqlx::query(
+            r#"SELECT name, "templateId", "customHeaders", COALESCE("hostTags", ARRAY[]::TEXT[]) AS host_tags
+               FROM "ExternalSquad" WHERE id = $1"#,
+        )
+        .bind(esq_id)
+        .fetch_optional(&state.db)
+        .await
+        {
+            ext_squad_name = erow.try_get("name").ok();
+            ext_template_id = erow.try_get("templateId").ok().flatten();
+            if let Ok(hj) = erow.try_get::<Value, _>("customHeaders") {
+                ext_custom_headers = crate::api::squads::sanitize_custom_headers(&hj);
+            }
+            ext_host_tags = erow.try_get("host_tags").unwrap_or_default();
+        }
+    }
+
+    let entries = load_client_entries_with_host_tags(
+        &state,
+        &id,
+        &uuid,
+        &protocols_val,
+        &ext_host_tags,
+    )
+    .await?;
+
+    // Compatibility analysis across all enabled inbounds assigned to this client
+    let ib_rows = sqlx::query(
+        r#"SELECT DISTINCT i.id, i.protocol, i.tag, i.settings, i.stream
+           FROM "Inbound" i
+           WHERE i.enable = true
+             AND (
+               EXISTS (SELECT 1 FROM "ClientInbound" ci WHERE ci."inboundId" = i.id AND ci."clientId" = $1 AND ci.enable = true)
+               OR EXISTS (
+                 SELECT 1 FROM "ClientInternalSquad" cis
+                 JOIN "InternalSquadInbound" isi ON isi."squadId" = cis."squadId"
+                 WHERE isi."inboundId" = i.id AND cis."clientId" = $1
+               )
+             )"#,
+    )
+    .bind(&id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut compat_warnings = Vec::new();
+    for ir in ib_rows {
+        let ib_id: String = ir.try_get("id")?;
+        let ib_tag: String = ir.try_get("tag")?;
+        let db_proto: DbProtocol = ir.try_get("protocol")?;
+        let proto: Protocol = db_proto.into();
+        let st: Value = ir.try_get("settings")?;
+        let sr: Value = ir.try_get("stream")?;
+        let rep = e2e_probe::analyze_inbound_compatibility(proto, &st, &sr);
+        for iss in rep.issues {
+            compat_warnings.push(json!({
+                "inboundId": ib_id,
+                "inboundTag": ib_tag,
+                "code": iss.code,
+                "severity": iss.severity,
+                "affectedApps": iss.affected_apps,
+                "message": iss.message,
+                "autofixAction": iss.autofix_action,
+            }));
+        }
+    }
+
+    let effective_fmt = final_decision.override_format.unwrap_or(format);
+    let effective_tpl = final_decision.template_id.clone().or(ext_template_id);
+    let tpl_opt = if let Some(tid) = effective_tpl {
+        load_subscription_template_by_id(&state, &tid).await
+    } else {
+        load_default_subscription_template(&state, effective_fmt).await
+    };
+    let info = build_user_info(
+        username.clone(),
+        uuid.clone(),
+        upload_traffic,
+        download_traffic,
+        traffic_limit,
+        expire_at,
+        state.cfg.sub_url.clone(),
+    );
+    let singbox_opts = load_singbox_options_with_profile(
+        &state,
+        &delivery,
+        ext_squad_id.as_deref(),
+    )
+    .await;
+
+    let rendered_res = SubscriptionRenderer::render_with_options(
+        &entries,
+        &info,
+        format,
+        tpl_opt.as_ref(),
+        Some((&srr_ctx, &srr_rules)),
+        &singbox_opts,
+    );
+
+    let (raw_body, decoded_body, headers_out, render_error) = match rendered_res {
+        Ok(r) => {
+            let mut hdrs: Vec<Value> = r
+                .headers
+                .iter()
+                .map(|(k, v)| json!({ "name": k, "value": v }))
+                .collect();
+            for (k, v) in &ext_custom_headers {
+                hdrs.push(json!({ "name": k, "value": v }));
+            }
+            if let Some(lim) = device_limit {
+                hdrs.push(json!({ "name": "x-hwid-limit", "value": lim.to_string() }));
+                hdrs.push(json!({ "name": "x-hwid-count", "value": existing_devices.to_string() }));
+            }
+            let decoded = if matches!(r.format, SubFormat::Base64 | SubFormat::Happ) {
+                use base64::Engine as _;
+                base64::engine::general_purpose::STANDARD
+                    .decode(r.body.trim())
+                    .ok()
+                    .and_then(|b| String::from_utf8(b).ok())
+                    .unwrap_or_else(|| r.body.clone())
+            } else {
+                r.body.clone()
+            };
+            (r.body, decoded, hdrs, None)
+        }
+        Err(e) => (String::new(), String::new(), Vec::new(), Some(e.to_string())),
+    };
+
+    Ok(Json(json!({
+        "clientUsername": username,
+        "detectedFormat": format!("{effective_fmt:?}"),
+        "detectedProfile": format!("{profile:?}"),
+        "externalSquadName": ext_squad_name,
+        "srrTrace": srr_trace,
+        "srrFinalAction": {
+            "dropSocket": final_decision.socket_drop,
+            "rejectStatus": final_decision.early_status,
+            "overrideFormat": final_decision.override_format.map(|f| format!("{f:?}")),
+        },
+        "hwidCheck": {
+            "wouldAllow": hwid_would_allow,
+            "existingDevices": existing_devices,
+            "deviceLimit": device_limit,
+            "alreadyBound": hwid_already_bound,
+            "requireHwid": delivery.require_hwid,
+        },
+        "headers": headers_out,
+        "compatibilityWarnings": compat_warnings,
+        "entriesCount": entries.len(),
+        "rawLength": raw_body.len(),
+        "decodedBody": decoded_body,
+        "renderError": render_error,
+    })))
 }
 
 #[cfg(test)]

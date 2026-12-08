@@ -23,6 +23,7 @@ interface UiPrefs {
   sidebarCollapsed: boolean;
   density: UiDensity;
   companyName: string;
+  opsTickerEnabled: boolean;
 }
 
 function normalizeBrandName(raw: string | undefined | null): string {
@@ -44,6 +45,7 @@ function readUiPrefs(): UiPrefs {
     sidebarCollapsed: false,
     density: 'comfortable',
     companyName: DEFAULT_PANEL_NAME,
+    opsTickerEnabled: true,
   };
   if (typeof window === 'undefined') return defaults;
   try {
@@ -66,6 +68,7 @@ function readUiPrefs(): UiPrefs {
       sidebarCollapsed: Boolean(parsed.sidebarCollapsed),
       density: parsed.density === 'compact' ? 'compact' : 'comfortable',
       companyName: normalizeBrandName(parsed.companyName),
+      opsTickerEnabled: parsed.opsTickerEnabled !== false,
     };
     if (needsUpgrade || legacyName) {
       writeUiPrefs(resolved);
@@ -114,6 +117,7 @@ function persistFromState(s: UiPrefs) {
     sidebarCollapsed: s.sidebarCollapsed,
     density: s.density,
     companyName: s.companyName,
+    opsTickerEnabled: s.opsTickerEnabled,
   });
 }
 
@@ -259,6 +263,8 @@ export interface UiState extends UiPrefs {
   setDensity: (density: UiDensity) => void;
   toggleDensity: () => void;
   setCompanyName: (name: string) => void;
+  setOpsTickerEnabled: (enabled: boolean) => void;
+  toggleOpsTicker: () => void;
 }
 
 const initialPrefs = readUiPrefs();
@@ -318,6 +324,14 @@ export const useUiStore = create<UiState>((set, get) => ({
     const next = { ...get(), companyName: safeName };
     persistFromState(next);
     set({ companyName: safeName });
+  },
+  setOpsTickerEnabled: (opsTickerEnabled) => {
+    const next = { ...get(), opsTickerEnabled };
+    persistFromState(next);
+    set({ opsTickerEnabled });
+  },
+  toggleOpsTicker: () => {
+    get().setOpsTickerEnabled(!get().opsTickerEnabled);
   },
 }));
 

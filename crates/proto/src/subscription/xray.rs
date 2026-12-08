@@ -186,7 +186,7 @@ fn xray_stream_settings(e: &SubEntry) -> Value {
     Value::Object(stream)
 }
 
-pub(super) fn xray_outbounds_list(entries: &[SubEntry]) -> Result<Vec<Value>, SubError> {
+pub fn xray_outbounds_list(entries: &[SubEntry]) -> Result<Vec<Value>, SubError> {
     let mut outbounds = Vec::new();
     let mut seen: HashMap<String, usize> = HashMap::new();
 

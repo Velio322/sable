@@ -178,10 +178,11 @@ async fn handle_apply_config(
     let mut pm = state.pm.lock().await;
     let desired_path = pm.config.desired_config_path();
     let res = pm
-        .apply_config_with_profile(
+        .apply_config_with_relays(
             req.inbounds.clone(),
             req.routing_rules.clone(),
             req.xray_profile.clone(),
+            req.sni_relays.clone(),
         )
         .await;
     drop(pm);

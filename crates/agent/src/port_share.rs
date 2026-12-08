@@ -2,10 +2,9 @@ use crate::cores::{
     as_obj_or_empty, extract_protocol_users, safe_sni, str_or_empty, validate_inbound, CoreUser,
 };
 use mypanel_proto::links::js_hash_code;
-use mypanel_proto::{InboundConfig, Protocol};
+use mypanel_proto::{InboundConfig, Protocol, SniRelayRule};
 use serde_json::{json, Map, Value};
 use std::collections::{HashMap, HashSet};
-use std::net::SocketAddr;
 use std::sync::Arc;
 use std::time::Duration;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -61,6 +60,7 @@ pub struct PortShareGroup {
     pub listen: String,
     pub default_backend_port: u16,
     pub mappings: Vec<ShareMapping>,
+    pub relays: Vec<SniRelayRule>,
 }
 
 /// Result of analyzing and remapping [`InboundConfig`] entries for SNI/HTTP port-sharing.
@@ -121,6 +121,21 @@ pub fn assign_backend_port_with_proto(
 /// to collision-free loopback ports (`127.0.0.1:<backend_port>`), returning both the remapped
 /// [`InboundConfig`] list and the [`PortShareGroup`] table for the native Tokio SNI router.
 pub fn remap_inbounds(inbounds: &[InboundConfig]) -> Result<RemappedConfig, String> {
+    remap_inbounds_with_relays(inbounds, &[])
+}
+
+/// Analyzes enabled port-shares and SNI-passthrough relays, remapping affected inbounds
+/// to collision-free loopback ports (`127.0.0.1:<backend_port>`).
+pub fn remap_inbounds_with_relays(
+    inbounds: &[InboundConfig],
+    sni_relays: &[SniRelayRule],
+) -> Result<RemappedConfig, String> {
+    let relay_ports: HashSet<u16> = sni_relays
+        .iter()
+        .map(|r| r.listen_port)
+        .filter(|p| *p > 0)
+        .collect();
+
     let mut used_ports: HashSet<u16> = inbounds
         .iter()
         .filter(|i| i.enable && i.port > 0)
@@ -151,7 +166,13 @@ pub fn remap_inbounds(inbounds: &[InboundConfig]) -> Result<RemappedConfig, Stri
             })
             .collect();
 
-        if enabled_shares.is_empty() {
+        let tcp_relay_needs_port = relay_ports.contains(&inbound.port)
+            && !matches!(
+                inbound.protocol,
+                Protocol::Tuic | Protocol::Mieru | Protocol::Hysteria2 | Protocol::Tgweb
+            );
+
+        if enabled_shares.is_empty() && !tcp_relay_needs_port {
             remapped_inbounds.push(inbound.clone());
             continue;
         }
@@ -181,6 +202,7 @@ pub fn remap_inbounds(inbounds: &[InboundConfig]) -> Result<RemappedConfig, Stri
                 listen: listen_addr,
                 default_backend_port: parent_backend_port,
                 mappings: Vec::new(),
+                relays: Vec::new(),
             });
 
         if !parent_sni.is_empty() {
@@ -257,6 +279,22 @@ pub fn remap_inbounds(inbounds: &[InboundConfig]) -> Result<RemappedConfig, Stri
             validate_inbound(&child_inbound)?;
             synthesized_shares.push(child_inbound);
         }
+    }
+
+    for relay in sni_relays {
+        if relay.listen_port == 0 || relay.sni.trim().is_empty() || relay.target_host.trim().is_empty() {
+            continue;
+        }
+        let group = groups_by_port
+            .entry(relay.listen_port)
+            .or_insert_with(|| PortShareGroup {
+                public_port: relay.listen_port,
+                listen: "0.0.0.0".to_string(),
+                default_backend_port: 0,
+                mappings: Vec::new(),
+                relays: Vec::new(),
+            });
+        group.relays.push(relay.clone());
     }
 
     remapped_inbounds.extend(synthesized_shares);
@@ -736,6 +774,49 @@ pub fn select_backend_port(group: &PortShareGroup, inspection: &ClientInspection
     group.default_backend_port
 }
 
+fn sni_matches_pattern(pattern: &str, host: &str) -> bool {
+    let p = pattern.trim();
+    if p.is_empty() {
+        return false;
+    }
+    if let Some(suffix) = p.strip_prefix("*.") {
+        let suffix_lower = suffix.to_ascii_lowercase();
+        host.ends_with(&format!(".{suffix_lower}")) && host.len() > suffix_lower.len() + 1
+    } else {
+        p.eq_ignore_ascii_case(host)
+    }
+}
+
+/// Resolves an upstream `host:port` target for either a SNI-passthrough relay or a local backend.
+pub fn select_upstream_target(group: &PortShareGroup, inspection: &ClientInspection) -> Option<String> {
+    if !group.relays.is_empty() {
+        if let Some(host) = inspection
+            .sni
+            .as_deref()
+            .or(inspection.http_host.as_deref())
+            .map(|h| h.trim().to_ascii_lowercase())
+        {
+            for r in &group.relays {
+                if !r.sni.trim().starts_with("*.") && r.sni.trim().eq_ignore_ascii_case(&host) {
+                    return Some(format!("{}:{}", r.target_host.trim(), r.target_port));
+                }
+            }
+            for r in &group.relays {
+                if r.sni.trim().starts_with("*.") && sni_matches_pattern(&r.sni, &host) {
+                    return Some(format!("{}:{}", r.target_host.trim(), r.target_port));
+                }
+            }
+        }
+    }
+
+    let backend_port = select_backend_port(group, inspection);
+    if backend_port == 0 {
+        None
+    } else {
+        Some(format!("127.0.0.1:{backend_port}"))
+    }
+}
+
 /// Runtime manager for active Tokio SNI/HTTP port-share listeners.
 pub struct PortShareRuntime {
     cancel: Option<CancellationToken>,
@@ -850,12 +931,16 @@ async fn proxy_connection(
         return Ok(());
     }
 
-    let backend_port = select_backend_port(group, &inspection);
-    let addr = SocketAddr::from(([127, 0, 0, 1], backend_port));
+    let Some(upstream_addr) = select_upstream_target(group, &inspection) else {
+        return Ok(());
+    };
     enable_keepalive(&client);
-    let mut upstream = tokio::time::timeout(UPSTREAM_CONNECT_TIMEOUT, TcpStream::connect(addr))
-        .await
-        .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "upstream connect timed out"))??;
+    let mut upstream = tokio::time::timeout(
+        UPSTREAM_CONNECT_TIMEOUT,
+        TcpStream::connect(&upstream_addr),
+    )
+    .await
+    .map_err(|_| std::io::Error::new(std::io::ErrorKind::TimedOut, "upstream connect timed out"))??;
     enable_keepalive(&upstream);
     upstream.write_all(&buf).await?;
     tokio::select! {

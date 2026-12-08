@@ -16,7 +16,9 @@ import {
   Search,
   Server,
   Shield,
+  ShieldCheck,
   Trash2,
+  Wrench,
 } from 'lucide-react';
 import {
   Dialog,
@@ -95,6 +97,38 @@ export function InboundsPage() {
   const [sniCustomInput, setSniCustomInput] = useState('');
   const [sniScanResults, setSniScanResults] = useState<SniScanEntry[]>([]);
   const [copiedSni, copySni] = useCopyFeedback();
+  const [e2eResult, setE2eResult] = useState<Awaited<ReturnType<typeof inboundsApi.e2eTest>> | null>(null);
+  const [e2eOpen, setE2eOpen] = useState(false);
+
+  const e2eMut = useMutation({
+    mutationFn: (id: string) => inboundsApi.e2eTest(id),
+    onSuccess: (res) => {
+      setE2eResult(res);
+      setE2eOpen(true);
+    },
+    onError: (err) => {
+      toast({
+        title: isRu ? 'Ошибка E2E теста' : 'E2E test failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    },
+  });
+
+  const e2eFixMut = useMutation({
+    mutationFn: ({ id, action }: { id: string; action: string }) => inboundsApi.autofix(id, action),
+    onSuccess: (_res, vars) => {
+      toast({ title: isRu ? 'Авто-фикс применён' : 'Auto-fix applied' });
+      e2eMut.mutate(vars.id);
+    },
+    onError: (err) => {
+      toast({
+        title: isRu ? 'Ошибка фикса' : 'Autofix failed',
+        description: getApiErrorMessage(err),
+        variant: 'destructive',
+      });
+    },
+  });
 
   const scanSniMut = useMutation({
     mutationFn: () => {
@@ -467,6 +501,7 @@ export function InboundsPage() {
               onToggle={(id) => toggleMut.mutate(id)}
               onDelete={(id) => setConfirmDeleteInbound({ id, tag: ib.tag })}
               onProbe={(id) => probeMut.mutate(id)}
+              onE2eTest={(id) => e2eMut.mutate(id)}
               onDismissProbe={(id) =>
                 setProbeResults((prev) => {
                   const next = { ...prev };
@@ -625,6 +660,13 @@ export function InboundsPage() {
                                   <Activity className="h-3.5 w-3.5" />
                                   <span>{isRu ? 'Проверить (Probe)' : 'Probe inbound'}</span>
                                 </DropdownMenuItem>
+                                <DropdownMenuItem
+                                  onClick={() => e2eMut.mutate(ib.id)}
+                                  disabled={e2eMut.isPending}
+                                >
+                                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                                  <span>E2E Handshake Test</span>
+                                </DropdownMenuItem>
                                 <DropdownMenuSeparator />
                                 <DropdownMenuItem
                                   onClick={() => setConfirmDeleteInbound({ id: ib.id, tag: ib.tag })}
@@ -771,6 +813,105 @@ export function InboundsPage() {
               </table>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={e2eOpen} onOpenChange={setE2eOpen}>
+        <DialogContent size="2xl">
+          <DialogHeader>
+            <DialogTitle className="flex items-center gap-2">
+              <ShieldCheck className="h-4 w-4 text-primary" />
+              <span>E2E Synthetic Handshake — {e2eResult?.tag}</span>
+            </DialogTitle>
+            <DialogDescription>
+              {e2eResult?.protocol} · {e2eResult?.nodeAddress}
+            </DialogDescription>
+          </DialogHeader>
+          {e2eResult && (
+            <div className="space-y-3 text-xs">
+              <div className="sable-inset flex flex-wrap items-center justify-between gap-2 p-2.5">
+                <div>
+                  <span className="font-semibold">Decoy HTTPS: </span>
+                  <span className="font-mono">{e2eResult.decoy.url || 'N/A'}</span>
+                </div>
+                <div className="flex items-center gap-2">
+                  {e2eResult.decoy.httpStatus && (
+                    <Badge variant="outline">HTTP {e2eResult.decoy.httpStatus}</Badge>
+                  )}
+                  {e2eResult.decoy.certCn && (
+                    <Badge variant="outline">CN: {e2eResult.decoy.certCn}</Badge>
+                  )}
+                  <Badge variant={e2eResult.decoy.reachable ? 'success' : 'destructive'}>
+                    {e2eResult.decoy.reachable ? `${e2eResult.decoy.rttMs ?? 0}ms` : 'Unreachable'}
+                  </Badge>
+                </div>
+              </div>
+
+              {e2eResult.modes.length > 0 && (
+                <div className="space-y-1.5">
+                  {e2eResult.modes.map((m) => (
+                    <div
+                      key={m.mode}
+                      className="flex flex-wrap items-center justify-between gap-2 rounded border border-border/70 bg-secondary/20 p-2.5"
+                    >
+                      <div className="space-y-0.5">
+                        <div className="flex items-center gap-2">
+                          <Badge variant={m.ok ? 'success' : 'destructive'}>{m.mode}</Badge>
+                          <span className="font-mono">{m.rttMs} ms</span>
+                          {m.exitIp && (
+                            <span className="font-mono text-emerald-400">Exit IP: {m.exitIp}</span>
+                          )}
+                        </div>
+                        {m.error && <div className="text-red-400">{m.error}</div>}
+                        {m.hint && <div className="text-amber-300">💡 {m.hint}</div>}
+                      </div>
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              {e2eResult.compatibility.issues.length > 0 && (
+                <div className="space-y-2 rounded border border-amber-500/40 bg-amber-500/10 p-3">
+                  {e2eResult.compatibility.issues.map((iss, idx) => (
+                    <div key={idx} className="flex flex-wrap items-center justify-between gap-2">
+                      <div>
+                        <div className="font-semibold text-amber-300">{iss.code}</div>
+                        <div className="text-muted-foreground">{iss.message}</div>
+                      </div>
+                      {iss.autofixAction && (
+                        <Button
+                          size="sm"
+                          variant="outline"
+                          loading={e2eFixMut.isPending}
+                          onClick={() =>
+                            e2eFixMut.mutate({ id: e2eResult.inboundId, action: iss.autofixAction! })
+                          }
+                        >
+                          <Wrench className="mr-1 h-3 w-3" />
+                          {isRu ? 'Авто-фикс' : 'Auto-Fix'}
+                        </Button>
+                      )}
+                    </div>
+                  ))}
+                </div>
+              )}
+
+              <div className="grid grid-cols-2 gap-1.5 sm:grid-cols-3">
+                {e2eResult.compatibility.matrix.map((m) => (
+                  <div
+                    key={m.app}
+                    className="flex items-center justify-between rounded border border-border/60 px-2 py-1.5"
+                    title={m.note ?? ''}
+                  >
+                    <span className="truncate">{m.app}</span>
+                    <Badge variant={m.compatible ? 'success' : 'destructive'} className="text-[10px]">
+                      {m.compatible ? 'OK' : 'WARN'}
+                    </Badge>
+                  </div>
+                ))}
+              </div>
+            </div>
+          )}
         </DialogContent>
       </Dialog>
     </div>

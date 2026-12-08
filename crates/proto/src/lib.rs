@@ -51,7 +51,7 @@ pub use wire::{
     HostOverrideConfig, HostTelemetry, InboundConfig, LogChunk, LogEntry, MemoryTelemetry,
     NetworkTelemetry, NodeUser, PortShareConfig, ProcessMemoryTelemetry, ProcessTelemetry,
     Protocol, RegisterRequest, RegisterResponse, RegisterSystemInfo, RoutingRuleConfig,
-    SessionsList, StatusReport, StatusTrafficSummary, TrafficAck, TrafficCapability,
+    SessionsList, SniRelayRule, StatusReport, StatusTrafficSummary, TrafficAck, TrafficCapability,
     TrafficCounter, TrafficKeyMeta, TrafficMode, TrafficReport, UptimeTelemetry, WireError,
     MAX_SAFE_BYTES, is_allowed_core_download_url, NodeControlAction, NodeControlCmd,
     TrafficAckRequest, TrafficCollectResponse, MAX_TRAFFIC_ENTRIES, MAX_TRAFFIC_KEY_LEN,

@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input';
 import { Badge } from '@/components/ui/badge';
 import { Skeleton } from '@/components/ui/skeleton';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
+import { SubscriptionXrayTab } from '@/components/modals/SubscriptionXrayTab';
 import { buildSubUrl } from '@/pages/clients/utils';
 import { clientsApi, getApiErrorMessage } from '@/lib/api';
 import { PROTOCOL_COLORS, cn } from '@/lib/core-utils';
@@ -211,6 +212,7 @@ export function SubscriptionModal({ open, onOpenChange, client }: SubscriptionMo
             <TabsTrigger value="diagnostics">
               {isRu ? 'Совместимость' : 'Diagnostics'}
             </TabsTrigger>
+            <TabsTrigger value="xray">X-Ray Debugger</TabsTrigger>
           </TabsList>
 
           <TabsContent value="nodes" className="space-y-4">
@@ -642,6 +644,10 @@ export function SubscriptionModal({ open, onOpenChange, client }: SubscriptionMo
                 )}
               </>
             )}
+          </TabsContent>
+
+          <TabsContent value="xray" className="space-y-4">
+            <SubscriptionXrayTab client={client} />
           </TabsContent>
         </Tabs>
         </SheetBody>

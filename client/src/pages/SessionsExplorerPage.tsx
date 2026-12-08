@@ -1,6 +1,6 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Activity, Globe, RefreshCw, Search, Server, Trash2, Users } from 'lucide-react';
+import { Activity, Globe, Layers, Pause, Play, RefreshCw, Search, Server, Trash2, Users } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader } from '@/components/ui/card';
 import { Badge } from '@/components/ui/badge';
@@ -14,7 +14,7 @@ import { useUiStore } from '@/lib/store';
 import { toast } from '@/hooks/use-toast';
 import type { Protocol, SessionEntry } from '@/types';
 
-type RefreshIntervalOpt = 'off' | '5000' | '15000';
+type RefreshIntervalOpt = 'off' | '2000' | '5000' | '15000';
 
 export function SessionsExplorerPage() {
   const qc = useQueryClient();
@@ -25,7 +25,10 @@ export function SessionsExplorerPage() {
   const [nodeFilter, setNodeFilter] = useState<string>('ALL');
   const [protocolFilter, setProtocolFilter] = useState<string>('ALL');
   const [search, setSearch] = useState('');
-  const [autoRefresh, setAutoRefresh] = useState<RefreshIntervalOpt>('15000');
+  const [autoRefresh, setAutoRefresh] = useState<RefreshIntervalOpt>('5000');
+  const [viewMode, setViewMode] = useState<'table' | 'waterfall'>('table');
+  const [paused, setPaused] = useState(false);
+  const [ringBuffer, setRingBuffer] = useState<Array<SessionEntry & { observedAt: number }>>([]);
 
   const { data: nodes = [] } = useQuery({
     queryKey: ['nodes'],
@@ -51,11 +54,24 @@ export function SessionsExplorerPage() {
       });
     },
     refetchInterval: (() => {
-      if (autoRefresh === 'off') return false;
+      if (paused || autoRefresh === 'off') return false;
       const v = Number(autoRefresh);
-      return Number.isFinite(v) && v >= 5_000 ? v : false;
+      return Number.isFinite(v) && v >= 2_000 ? v : false;
     })(),
   });
+
+  useEffect(() => {
+    if (paused || !sessions.length) return;
+    const nowMs = Date.now();
+    setRingBuffer((prev) => {
+      const map = new Map<string, SessionEntry & { observedAt: number }>();
+      for (const item of prev) map.set(item.id, item);
+      for (const s of sessions) map.set(s.id, { ...s, observedAt: nowMs });
+      return Array.from(map.values())
+        .sort((a, b) => b.observedAt - a.observedAt)
+        .slice(0, 300);
+    });
+  }, [sessions, paused]);
 
   const dropMut = useMutation({
     mutationFn: async (session: SessionEntry) => {
@@ -101,20 +117,37 @@ export function SessionsExplorerPage() {
 
   const filteredSessions = useMemo(() => {
     const q = search.trim().toLowerCase();
-    return sessions.filter((s) => {
+    const tokens = q.split(/\s+/).filter(Boolean);
+    const source = viewMode === 'waterfall' && ringBuffer.length > 0 ? ringBuffer : sessions;
+    return source.filter((s) => {
       if (nodeFilter !== 'ALL' && s.nodeId !== nodeFilter) return false;
       if (protocolFilter !== 'ALL' && (s.protocol || '').toUpperCase() !== protocolFilter) return false;
-      if (!q) return true;
-      return (
-        (s.username || '').toLowerCase().includes(q) ||
-        (s.clientId || '').toLowerCase().includes(q) ||
-        (s.sourceIp || '').toLowerCase().includes(q) ||
-        (s.nodeName || '').toLowerCase().includes(q) ||
-        (s.inboundTag || '').toLowerCase().includes(q) ||
-        (s.target || '').toLowerCase().includes(q)
-      );
+      if (!tokens.length) return true;
+      return tokens.every((tok) => {
+        if (tok.startsWith('client:')) {
+          const val = tok.slice(7);
+          return (s.username || s.clientId || '').toLowerCase().includes(val);
+        }
+        if (tok.startsWith('ip:')) {
+          return (s.sourceIp || '').toLowerCase().includes(tok.slice(3));
+        }
+        if (tok.startsWith('proto:')) {
+          return (s.protocol || '').toLowerCase().includes(tok.slice(6));
+        }
+        if (tok.startsWith('node:')) {
+          return (s.nodeName || s.nodeId || '').toLowerCase().includes(tok.slice(5));
+        }
+        return (
+          (s.username || '').toLowerCase().includes(tok) ||
+          (s.clientId || '').toLowerCase().includes(tok) ||
+          (s.sourceIp || '').toLowerCase().includes(tok) ||
+          (s.nodeName || '').toLowerCase().includes(tok) ||
+          (s.inboundTag || '').toLowerCase().includes(tok) ||
+          (s.target || '').toLowerCase().includes(tok)
+        );
+      });
     });
-  }, [sessions, nodeFilter, protocolFilter, search]);
+  }, [sessions, ringBuffer, viewMode, nodeFilter, protocolFilter, search]);
 
   const kpis = useMemo(() => {
     const clientsSet = new Set<string>();
@@ -167,12 +200,29 @@ export function SessionsExplorerPage() {
         }
         actions={
           <>
+            <Button
+              variant={viewMode === 'waterfall' ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setViewMode((m) => (m === 'table' ? 'waterfall' : 'table'))}
+            >
+              <Layers className="h-3.5 w-3.5" />
+              <span>{viewMode === 'waterfall' ? 'Waterfall' : isRu ? 'Таблица' : 'Table'}</span>
+            </Button>
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setPaused((p) => !p)}
+              title={paused ? 'Resume stream' : 'Pause stream'}
+            >
+              {paused ? <Play className="h-3.5 w-3.5 text-emerald-400" /> : <Pause className="h-3.5 w-3.5" />}
+            </Button>
             <Select value={autoRefresh} onValueChange={(v) => setAutoRefresh(v as RefreshIntervalOpt)}>
-              <SelectTrigger className="w-40 h-8 text-xs" aria-label="Auto refresh">
+              <SelectTrigger className="w-36 h-8 text-xs" aria-label="Auto refresh">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent>
-                <SelectItem value="off">{isRu ? 'Автообновление: Выкл' : 'Auto-refresh: Off'}</SelectItem>
+                <SelectItem value="off">{isRu ? 'Авто: Выкл' : 'Auto: Off'}</SelectItem>
+                <SelectItem value="2000">{isRu ? '2с Live' : '2s Live'}</SelectItem>
                 <SelectItem value="5000">{isRu ? 'Каждые 5с' : 'Every 5s'}</SelectItem>
                 <SelectItem value="15000">{isRu ? 'Каждые 15с' : 'Every 15s'}</SelectItem>
               </SelectContent>
@@ -283,6 +333,54 @@ export function SessionsExplorerPage() {
               : 'Active client connections across proxy nodes will appear here in real time.'
           }
         />
+      ) : viewMode === 'waterfall' ? (
+        <Card>
+          <CardContent className="p-3 space-y-1.5">
+            {filteredSessions.map((s) => {
+              const bytes = (s.downloadBytes ?? 0) + (s.uploadBytes ?? 0);
+              const pct = Math.min(100, Math.max(8, Math.round((Math.log10(Math.max(1024, bytes)) / 9) * 100)));
+              const resolvedNodeName =
+                s.nodeName || nodes.find((n) => n.id === s.nodeId)?.name || s.nodeId;
+              return (
+                <div
+                  key={s.id}
+                  className="grid grid-cols-12 items-center gap-2 rounded border border-border/50 bg-secondary/20 px-2.5 py-1.5 text-xs hover:bg-secondary/40"
+                >
+                  <div className="col-span-3 truncate font-semibold">
+                    {s.username || s.clientId || 'anonymous'}
+                    <span className="ml-1.5 font-mono text-[10px] text-muted-foreground">
+                      {s.sourceIp}
+                    </span>
+                  </div>
+                  <div className="col-span-3 truncate font-mono text-[11px] text-muted-foreground">
+                    {resolvedNodeName} → {s.target || s.inboundTag || 'direct'}
+                  </div>
+                  <div className="col-span-4 flex items-center gap-2">
+                    <div className="h-2.5 flex-1 overflow-hidden rounded-full bg-background/80">
+                      <div
+                        className="h-full rounded-full bg-gradient-to-r from-emerald-400 to-cyan-400"
+                        style={{ width: `${pct}%` }}
+                      />
+                    </div>
+                    <span className="w-20 text-right font-mono text-[10px]">
+                      {formatBytes(bytes, { compact: true, locale: language })}
+                    </span>
+                  </div>
+                  <div className="col-span-2 text-right">
+                    <Button
+                      size="sm"
+                      variant="ghost"
+                      className="h-6 px-2 text-[11px] text-red-400"
+                      onClick={() => dropMut.mutate(s)}
+                    >
+                      Drop
+                    </Button>
+                  </div>
+                </div>
+              );
+            })}
+          </CardContent>
+        </Card>
       ) : (
         <Card>
           <CardContent className="p-0">

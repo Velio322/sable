@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState } from 'react';
+import { useNavigate } from 'react-router-dom';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { QRCodeSVG } from 'qrcode.react';
 import {
@@ -10,11 +11,15 @@ import {
   Copy,
   Download,
   GitBranch,
+  Link2,
   Lock,
+  Network,
   Plus,
   Puzzle,
   QrCode,
+  Radar,
   RefreshCw,
+  Route,
   Shield,
   Terminal,
   Trash2,
@@ -39,7 +44,14 @@ import { Switch } from '@/components/ui/switch';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { toast } from '@/hooks/use-toast';
 import { useCopyFeedback } from '@/hooks/use-copy-feedback';
-import { awgApi, getApiErrorMessage, inboundsApi, networkApi, nodesApi, pluginsApi } from '@/lib/api';
+import { awgApi, getApiErrorMessage, inboundsApi, networkApi, nodesApi, pluginsApi, probesApi, relaysApi, squadsApi } from '@/lib/api';
+import { TopologyCanvas } from '@/components/network/TopologyCanvas';
+import {
+  ProbesTabSection,
+  RelaysTabSection,
+  RoutingProfilesTabSection,
+  SlipstreamTabSection,
+} from '@/components/network/NetworkLabExtraTabs';
 import { Textarea } from '@/components/ui/textarea';
 import { useUiStore } from '@/lib/store';
 import type { AwgInterface, AwgPeer, CascadeLink, NodeAcmeCert, NodePlugin, NodePluginPreset } from '@/types';
@@ -53,15 +65,40 @@ const WARP_PRESET_DOMAINS = [
 ];
 
 export function NetworkLabPage() {
+  const navigate = useNavigate();
   const qc = useQueryClient();
   const isRu = useUiStore((s) => s.language) === 'ru';
-  const [tab, setTab] = useState<'cascades' | 'warp' | 'awg' | 'acme' | 'plugins'>('cascades');
+  const [tab, setTab] = useState<
+    'topology' | 'relays' | 'cascades' | 'probes' | 'warp' | 'awg' | 'slipstream' | 'routing-profiles' | 'acme' | 'plugins'
+  >('topology');
   const [copiedId, copyText] = useCopyFeedback();
+  const [relayPrefill, setRelayPrefill] = useState<{ entry?: string; exit?: string }>({});
 
   const { data: nodes = [] } = useQuery({
     queryKey: ['nodes'],
     queryFn: () => nodesApi.list(),
   });
+  const { data: relays = [] } = useQuery({
+    queryKey: ['sni-relays'],
+    queryFn: () => relaysApi.list(),
+  });
+  const { data: probeMatrix } = useQuery({
+    queryKey: ['probe-matrix'],
+    queryFn: () => probesApi.matrix(),
+  });
+  const { data: externalSquads = [] } = useQuery({
+    queryKey: ['external-squads'],
+    queryFn: () => squadsApi.listExternal(),
+  });
+  const blockedNodeIds = useMemo(
+    () =>
+      new Set(
+        (probeMatrix?.matrix ?? [])
+          .filter((m) => m.blocked && m.targetNodeId)
+          .map((m) => m.targetNodeId!),
+      ),
+    [probeMatrix],
+  );
   const { data: inbounds = [] } = useQuery({
     queryKey: ['inbounds'],
     queryFn: () => inboundsApi.list(),
@@ -316,6 +353,8 @@ export function NetworkLabPage() {
   const [awgPort, setAwgPort] = useState('51820');
   const [awgSubnet, setAwgSubnet] = useState('10.66.66.0/24');
   const [awgEndpoint, setAwgEndpoint] = useState('');
+  const [awgVersion, setAwgVersion] = useState<'1.5' | '2.0'>('2.0');
+  const [awgMimicry, setAwgMimicry] = useState<'none' | 'dns' | 'quic' | 'sip'>('quic');
   const [newPeerName, setNewPeerName] = useState('');
   const [serverConfModal, setServerConfModal] = useState<{ title: string; script: string; conf: string } | null>(null);
   const [peerQrModal, setPeerQrModal] = useState<{ filename: string; config: string; endpoint: string } | null>(null);
@@ -329,6 +368,8 @@ export function NetworkLabPage() {
         listenPort: Number(awgPort) || 51820,
         subnet: awgSubnet.trim() || '10.66.66.0/24',
         endpoint: awgEndpoint.trim() || undefined,
+        awgVersion,
+        mimicryPreset: awgVersion === '2.0' ? awgMimicry : 'none',
       }),
     onSuccess: (created) => {
       qc.invalidateQueries({ queryKey: ['awg-interfaces'] });
@@ -452,9 +493,21 @@ export function NetworkLabPage() {
 
       <Tabs value={tab} onValueChange={(v) => setTab(v as typeof tab)}>
         <TabsList className="flex-wrap">
+          <TabsTrigger value="topology" className="gap-1.5">
+            <Network className="h-3.5 w-3.5" />
+            <span>{isRu ? 'Карта сети' : 'Topology'}</span>
+          </TabsTrigger>
+          <TabsTrigger value="relays" className="gap-1.5">
+            <Link2 className="h-3.5 w-3.5" />
+            <span>{isRu ? 'SNI Релеи' : 'SNI Relays'}</span>
+          </TabsTrigger>
           <TabsTrigger value="cascades" className="gap-1.5">
             <GitBranch className="h-3.5 w-3.5" />
             <span>{isRu ? 'Каскад (Bridge → Exit)' : 'Cascade (Bridge → Exit)'}</span>
+          </TabsTrigger>
+          <TabsTrigger value="probes" className="gap-1.5">
+            <Radar className="h-3.5 w-3.5" />
+            <span>DPI / Probes</span>
           </TabsTrigger>
           <TabsTrigger value="warp" className="gap-1.5">
             <Cloud className="h-3.5 w-3.5" />
@@ -462,7 +515,15 @@ export function NetworkLabPage() {
           </TabsTrigger>
           <TabsTrigger value="awg" className="gap-1.5">
             <Shield className="h-3.5 w-3.5" />
-            <span>AmneziaWG 1.5</span>
+            <span>AmneziaWG 2.0</span>
+          </TabsTrigger>
+          <TabsTrigger value="slipstream" className="gap-1.5">
+            <Terminal className="h-3.5 w-3.5" />
+            <span>Slipstream DNS</span>
+          </TabsTrigger>
+          <TabsTrigger value="routing-profiles" className="gap-1.5">
+            <Route className="h-3.5 w-3.5" />
+            <span>{isRu ? 'Профили маршрутизации' : 'Routing Profiles'}</span>
           </TabsTrigger>
           <TabsTrigger value="acme" className="gap-1.5">
             <Lock className="h-3.5 w-3.5" />
@@ -473,6 +534,40 @@ export function NetworkLabPage() {
             <span>{isRu ? 'Плагины и MCP' : 'Plugins & MCP'}</span>
           </TabsTrigger>
         </TabsList>
+
+        <TabsContent value="topology" className="mt-4">
+          <TopologyCanvas
+            nodes={nodes}
+            relays={relays}
+            cascades={cascades}
+            blockedNodeIds={blockedNodeIds}
+            onCreateRelay={(entry, exit) => {
+              setRelayPrefill({ entry, exit });
+              setTab('relays');
+            }}
+            onInspectNode={(nodeId) => navigate(`/nodes/${nodeId}`)}
+          />
+        </TabsContent>
+
+        <TabsContent value="relays" className="mt-4">
+          <RelaysTabSection
+            nodes={nodes}
+            prefillEntryId={relayPrefill.entry}
+            prefillExitId={relayPrefill.exit}
+          />
+        </TabsContent>
+
+        <TabsContent value="probes" className="mt-4">
+          <ProbesTabSection nodes={nodes} />
+        </TabsContent>
+
+        <TabsContent value="slipstream" className="mt-4">
+          <SlipstreamTabSection nodes={nodes} />
+        </TabsContent>
+
+        <TabsContent value="routing-profiles" className="mt-4">
+          <RoutingProfilesTabSection squads={externalSquads} />
+        </TabsContent>
 
         {/* 1. CASCADE */}
         <TabsContent value="cascades" className="mt-4 space-y-4">
@@ -1218,6 +1313,30 @@ export function NetworkLabPage() {
               <Label>Endpoint Host (optional)</Label>
               <Input value={awgEndpoint} onChange={(e) => setAwgEndpoint(e.target.value)} placeholder="auto from node" />
             </div>
+            <div className="space-y-1">
+              <Label>AmneziaWG Version</Label>
+              <Select value={awgVersion} onValueChange={(v) => setAwgVersion(v as '1.5' | '2.0')}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="1.5">AWG 1.5 (Legacy)</SelectItem>
+                  <SelectItem value="2.0">AWG 2.0 (CPS Signature Mimicry)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            {awgVersion === '2.0' && (
+              <div className="space-y-1">
+                <Label>CPS Protocol Mimicry</Label>
+                <Select value={awgMimicry} onValueChange={(v) => setAwgMimicry(v as 'none' | 'dns' | 'quic' | 'sip')}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="quic">QUIC Initial Handshake</SelectItem>
+                    <SelectItem value="dns">DNS Query Mimicry</SelectItem>
+                    <SelectItem value="sip">SIP VoIP Call</SelectItem>
+                    <SelectItem value="none">None (S3/S4 padding only)</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+            )}
           </div>
           <DialogFooter>
             <Button variant="outline" onClick={() => setAwgModalOpen(false)}>

@@ -274,9 +274,22 @@ export function AuditPage() {
                         {expanded && hasDetails && (
                           <tr className="border-b bg-muted/10">
                             <td colSpan={6} className="p-3">
-                              <pre className="rack-inset max-h-48 overflow-auto rounded-lg p-2 font-mono text-[11px]">
-                                {JSON.stringify(entry.details, null, 2)}
-                              </pre>
+                              {entry.details &&
+                              typeof entry.details === 'object' &&
+                              ('before' in entry.details || 'after' in entry.details) ? (
+                                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                                  <pre className="rack-inset max-h-48 overflow-auto rounded-lg border border-destructive/30 p-2 font-mono text-[11px] text-red-300">
+                                    {`- BEFORE:\n${JSON.stringify((entry.details as Record<string, unknown>).before ?? null, null, 2)}`}
+                                  </pre>
+                                  <pre className="rack-inset max-h-48 overflow-auto rounded-lg border border-emerald-500/30 p-2 font-mono text-[11px] text-emerald-300">
+                                    {`+ AFTER:\n${JSON.stringify((entry.details as Record<string, unknown>).after ?? null, null, 2)}`}
+                                  </pre>
+                                </div>
+                              ) : (
+                                <pre className="rack-inset max-h-48 overflow-auto rounded-lg p-2 font-mono text-[11px]">
+                                  {JSON.stringify(entry.details, null, 2)}
+                                </pre>
+                              )}
                             </td>
                           </tr>
                         )}

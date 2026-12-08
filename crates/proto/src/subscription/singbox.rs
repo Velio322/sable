@@ -31,6 +31,16 @@ pub struct SingboxRenderOptions {
     pub remote_dns_type: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub routing_preset: Option<String>,
+    #[serde(default)]
+    pub wifi_ssid_direct: Vec<String>,
+    #[serde(default)]
+    pub proxy_icmp: bool,
+    #[serde(default)]
+    pub extra_direct_domains: Vec<String>,
+    #[serde(default)]
+    pub extra_proxy_domains: Vec<String>,
+    #[serde(default)]
+    pub extra_block_domains: Vec<String>,
 }
 
 impl Default for SingboxRenderOptions {
@@ -41,6 +51,11 @@ impl Default for SingboxRenderOptions {
             remote_dns_server: None,
             remote_dns_type: None,
             routing_preset: None,
+            wifi_ssid_direct: Vec::new(),
+            proxy_icmp: false,
+            extra_direct_domains: Vec::new(),
+            extra_proxy_domains: Vec::new(),
+            extra_block_domains: Vec::new(),
         }
     }
 }
@@ -600,12 +615,13 @@ pub fn render_singbox_with_options(
         s
     };
 
+    let has_proxy = !proxy_outbounds.is_empty();
     let mut outbounds = vec![
         json!({
             "type": "selector",
             "tag": "proxy",
             "outbounds": selector_outbounds,
-            "default": if proxy_outbounds.is_empty() { "direct" } else { "auto" },
+            "default": if !has_proxy { "direct" } else { "auto" },
         }),
         json!({
             "type": "urltest",
@@ -646,6 +662,36 @@ pub fn render_singbox_with_options(
         json!({ "protocol": "dns", "action": "hijack-dns" }),
         json!({ "ip_is_private": true, "outbound": "direct" }),
     ];
+    if !opts.wifi_ssid_direct.is_empty() {
+        route_rules.push(json!({
+            "wifi_ssid": opts.wifi_ssid_direct,
+            "outbound": "direct",
+        }));
+    }
+    if opts.proxy_icmp && has_proxy {
+        route_rules.push(json!({
+            "network": "icmp",
+            "outbound": "proxy",
+        }));
+    }
+    if !opts.extra_block_domains.is_empty() {
+        route_rules.push(json!({
+            "domain_suffix": opts.extra_block_domains,
+            "action": "reject",
+        }));
+    }
+    if !opts.extra_proxy_domains.is_empty() && has_proxy {
+        route_rules.push(json!({
+            "domain_suffix": opts.extra_proxy_domains,
+            "outbound": "proxy",
+        }));
+    }
+    if !opts.extra_direct_domains.is_empty() {
+        route_rules.push(json!({
+            "domain_suffix": opts.extra_direct_domains,
+            "outbound": "direct",
+        }));
+    }
     let geoip_tags: Vec<String> = opts
         .srs_rule_sets
         .iter()

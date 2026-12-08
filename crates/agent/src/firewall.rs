@@ -237,11 +237,28 @@ pub async fn sync_ports_for_inbounds(
     state_dir: &std::path::Path,
     inbounds: &[InboundConfig],
 ) -> Vec<String> {
+    sync_ports_for_inbounds_and_relays(state_dir, inbounds, &[]).await
+}
+
+pub async fn sync_ports_for_inbounds_and_relays(
+    state_dir: &std::path::Path,
+    inbounds: &[InboundConfig],
+    sni_relays: &[mypanel_proto::SniRelayRule],
+) -> Vec<String> {
     if !management_enabled() {
         return Vec::new();
     }
     let wanted: Vec<FirewallRule> = {
         let mut r: Vec<FirewallRule> = inbounds.iter().flat_map(rules_for_inbound).collect();
+        for relay in sni_relays {
+            if relay.listen_port > 0 {
+                r.push(FirewallRule {
+                    port: relay.listen_port.to_string(),
+                    proto: "tcp",
+                    comment: format!("mypanel:sni_relay:{}", relay.id),
+                });
+            }
+        }
         r.sort_by(|a, b| (&a.port, a.proto).cmp(&(&b.port, b.proto)));
         r.dedup_by(|a, b| a.port == b.port && a.proto == b.proto);
         r

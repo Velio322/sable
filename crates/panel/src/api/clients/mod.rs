@@ -66,6 +66,7 @@ pub fn router() -> Router<AppState> {
         .route("/{id}/export/ssr", get(export_ssr))
         .route("/{id}/links", get(get_links))
         .route("/{id}/subscription-diagnostics", get(subscription_diagnostics))
+        .route("/{id}/sub-xray", post(crate::api::sub::sub_xray_client))
 }
 
 #[derive(Debug, Deserialize)]

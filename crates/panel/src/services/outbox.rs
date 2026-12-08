@@ -66,6 +66,20 @@ pub async fn push_config(state: &AppState, node_id: &str) -> AppResult<()> {
 
     if node_is_pull(state, node_id).await {
         deliver_pull(state, node_id, &cmd_id).await;
+        let st = state.clone();
+        let nid = node_id.to_string();
+        tokio::spawn(async move {
+            let _ = crate::api::revisions::record_node_revision(
+                &st,
+                &nid,
+                None,
+                Some("system"),
+                "Config sync (pull)",
+                "APPLIED",
+                None,
+            )
+            .await;
+        });
         return Ok(());
     }
 
@@ -73,16 +87,33 @@ pub async fn push_config(state: &AppState, node_id: &str) -> AppResult<()> {
         let inbounds = node_config::build(state, node_id).await?;
         let routing_rules = node_config::build_routing_rules(state, node_id).await?;
         let xray_profile = node_config::build_xray_profile(state, node_id).await?;
+        let sni_relays = node_config::build_sni_relays(state, node_id).await?;
         let msg = Envelope::ConfigUpdate(ConfigUpdate {
             command_id: cmd_id,
             revision,
             inbounds,
             routing_rules,
             xray_profile,
+            sni_relays,
             timestamp: chrono::Utc::now().timestamp_millis(),
         });
         state.hub.send(node_id, msg);
     }
+
+    let st = state.clone();
+    let nid = node_id.to_string();
+    tokio::spawn(async move {
+        let _ = crate::api::revisions::record_node_revision(
+            &st,
+            &nid,
+            None,
+            Some("system"),
+            "Config sync",
+            "APPLIED",
+            None,
+        )
+        .await;
+    });
 
     Ok(())
 }
@@ -211,6 +242,10 @@ pub fn spawn_push_config_many(state: &AppState, node_ids: Vec<String>) {
     tokio::spawn(async move {
         push_config_many(&st, &node_ids).await;
     });
+}
+
+pub fn spawn_push_config(state: AppState, node_id: String) {
+    spawn_push_config_many(&state, vec![node_id]);
 }
 
 /// One outbox pass: re-pushes config to connected/pull nodes that still have a PENDING command.

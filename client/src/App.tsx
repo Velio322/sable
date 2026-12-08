@@ -41,6 +41,7 @@ const ConfigTransferPage = lazy(() =>
   import('@/pages/ConfigTransferPage').then((m) => ({ default: m.ConfigTransferPage })),
 );
 const SettingsPage = lazy(() => import('@/pages/SettingsPage').then((m) => ({ default: m.SettingsPage })));
+const TmaCabinetPage = lazy(() => import('@/pages/TmaCabinetPage').then((m) => ({ default: m.TmaCabinetPage })));
 
 function PageLoader() {
   return (
@@ -86,6 +87,7 @@ export function App() {
       <Suspense fallback={<PageLoader />}>
         <Routes>
           <Route path="/login" element={<LoginPage />} />
+          <Route path="/tma" element={<TmaCabinetPage />} />
           <Route element={<ProtectedLayout />}>
             <Route index element={<DashboardPage />} />
             <Route path="/nodes" element={<NodesPage />} />

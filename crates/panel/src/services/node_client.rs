@@ -518,10 +518,12 @@ pub async fn push_config_detailed(
     let inbounds = node_config::build(state, &node.id).await?;
     let routing_rules = node_config::build_routing_rules(state, &node.id).await?;
     let xray_profile = node_config::build_xray_profile(state, &node.id).await?;
+    let sni_relays = node_config::build_sni_relays(state, &node.id).await?;
     let req = ApplyConfigRequest {
         inbounds,
         routing_rules,
         xray_profile,
+        sni_relays,
     };
     let v = node_post_with_timeout(state, node, "/api/config", &req, Duration::from_secs(60)).await?;
     serde_json::from_value(v)
@@ -532,10 +534,12 @@ pub async fn push_config_http(state: &AppState, node: &NodeTarget) -> AppResult<
     let inbounds = node_config::build(state, &node.id).await?;
     let routing_rules = node_config::build_routing_rules(state, &node.id).await?;
     let xray_profile = node_config::build_xray_profile(state, &node.id).await?;
+    let sni_relays = node_config::build_sni_relays(state, &node.id).await?;
     let req = ApplyConfigRequest {
         inbounds,
         routing_rules,
         xray_profile,
+        sni_relays,
     };
     match node_post(state, node, "/api/config", &req).await {
         Ok(v) => Ok(v.get("success").and_then(Value::as_bool).unwrap_or(true)),

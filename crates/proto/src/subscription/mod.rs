@@ -14,7 +14,7 @@ pub use singbox::{
     SrsRuleSet,
 };
 pub(crate) use singbox::singbox_outbound;
-pub use xray::render_original;
+pub use xray::{render_original, xray_outbounds_list};
 
 use crate::links::{build_uri, encode_uri_component, share_link, SubEntry, SubError};
 use crate::wire::Protocol;
@@ -1277,6 +1277,7 @@ mod tests {
             remote_dns_server: Some("9.9.9.9".into()),
             remote_dns_type: Some("tls".into()),
             routing_preset: Some("ru-bypass".into()),
+            ..SingboxRenderOptions::default()
         };
         let sb: Value = serde_json::from_str(
             &render_singbox_with_options(std::slice::from_ref(&entry), &ru_opts).unwrap(),

@@ -50,12 +50,17 @@ pub async fn restore_desired_config_on_cold_start(
     let Some(req) = load_desired_config(&cfg.desired_config_path()).await? else {
         return Ok(false);
     };
-    if req.inbounds.is_empty() && req.routing_rules.is_empty() {
+    if req.inbounds.is_empty() && req.routing_rules.is_empty() && req.sni_relays.is_empty() {
         return Ok(false);
     }
     let mut guard = pm.lock().await;
     guard
-        .apply_config_with_profile(req.inbounds, req.routing_rules, req.xray_profile)
+        .apply_config_with_relays(
+            req.inbounds,
+            req.routing_rules,
+            req.xray_profile,
+            req.sni_relays,
+        )
         .await?;
     Ok(true)
 }

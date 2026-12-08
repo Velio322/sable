@@ -1,7 +1,7 @@
 import { Suspense, useEffect, useMemo, useState } from 'react';
 import { Link, Outlet, useLocation, useNavigate } from 'react-router-dom';
-import { useQueryClient } from '@tanstack/react-query';
-import { api } from '@/lib/api';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
+import { api, nodesApi } from '@/lib/api';
 import {
   ChevronRight,
   LogOut,
@@ -10,6 +10,7 @@ import {
   Search,
   Settings,
   Shield,
+  Sparkles,
   Sun,
 } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -24,7 +25,9 @@ import {
 } from '@/components/ui/dropdown-menu';
 import { Sidebar } from '@/components/layout/Sidebar';
 import { CommandPalette } from '@/components/layout/CommandPalette';
+import { CopilotDrawer } from '@/components/layout/CopilotDrawer';
 import { NotificationCenter } from '@/components/layout/NotificationCenter';
+import { OpsTickerBar } from '@/components/layout/OpsTickerBar';
 import { Skeleton } from '@/components/ui/skeleton';
 import { useTranslation } from '@/lib/i18n';
 import { useAuthStore, usePublicConfigStore, useUiStore } from '@/lib/store';
@@ -85,6 +88,26 @@ export function MainLayout() {
 
   const [mobileOpen, setMobileOpen] = useState(false);
   const [commandOpen, setCommandOpen] = useState(false);
+  const [copilotOpen, setCopilotOpen] = useState(false);
+
+  const nodesQuery = useQuery({
+    queryKey: ['nodes'],
+    queryFn: () => nodesApi.list(),
+    refetchInterval: 30_000,
+  });
+  const totalNodes = nodesQuery.data?.length ?? 0;
+  const onlineNodes = (nodesQuery.data ?? []).filter((n) => n.status === 'ONLINE').length;
+
+  useEffect(() => {
+    const onCopilotShortcut = (e: KeyboardEvent) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'j') {
+        e.preventDefault();
+        setCopilotOpen((v) => !v);
+      }
+    };
+    window.addEventListener('keydown', onCopilotShortcut);
+    return () => window.removeEventListener('keydown', onCopilotShortcut);
+  }, []);
 
   useEffect(() => {
     const id = window.setInterval(() => {
@@ -210,6 +233,18 @@ export function MainLayout() {
 
             <Button
               type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => setCopilotOpen(true)}
+              className="h-8 gap-1.5 px-2.5 text-xs"
+              title="AI Ops Copilot (Ctrl+J)"
+            >
+              <Sparkles className="h-3.5 w-3.5 text-primary" />
+              <span className="hidden md:inline">Copilot</span>
+            </Button>
+
+            <Button
+              type="button"
               variant="secondary"
               size="sm"
               onClick={() => setLanguage(language === 'en' ? 'ru' : 'en')}
@@ -270,9 +305,19 @@ export function MainLayout() {
             </Suspense>
           </div>
         </main>
+        <OpsTickerBar
+          onlineNodes={onlineNodes}
+          totalNodes={totalNodes}
+          onOpenCopilot={() => setCopilotOpen(true)}
+        />
       </div>
 
-      <CommandPalette open={commandOpen} onOpenChange={setCommandOpen} />
+      <CommandPalette
+        open={commandOpen}
+        onOpenChange={setCommandOpen}
+        onOpenCopilot={() => setCopilotOpen(true)}
+      />
+      <CopilotDrawer open={copilotOpen} onOpenChange={setCopilotOpen} />
     </div>
   );
 }

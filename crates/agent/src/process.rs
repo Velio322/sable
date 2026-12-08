@@ -3,7 +3,7 @@ use crate::cores::xray_grpc::{
     diff_configs, ConfigDiff, TonicXrayClient, UserOp, XrayHandlerClient,
 };
 use crate::cores::{mieru, naive, singbox, tgweb, validate_inbound, write_atomic_0600, xray};
-use crate::port_share::{remap_inbounds, PortShareRuntime};
+use crate::port_share::{remap_inbounds, remap_inbounds_with_relays, PortShareRuntime};
 use crate::telemetry::TelemetryCollector;
 use crate::traffic::{
     drop_singbox_connection, fetch_singbox_connections_json, merge_into,
@@ -13,7 +13,8 @@ use crate::traffic::{
 use chrono::Utc;
 use mypanel_proto::{
     ActiveSession, DropSessionCmd, InboundConfig, LogEntry, Protocol, RoutingRuleConfig,
-    StatusReport, StatusTrafficSummary, TrafficCapability, TrafficCounter, TrafficKeyMeta,
+    SniRelayRule, StatusReport, StatusTrafficSummary, TrafficCapability, TrafficCounter,
+    TrafficKeyMeta,
 };
 use std::collections::{HashMap, VecDeque};
 use std::path::Path;
@@ -104,6 +105,7 @@ pub struct ProcessManager {
     current_inbounds: Vec<InboundConfig>,
     current_routing_rules: Vec<RoutingRuleConfig>,
     current_xray_profile: Option<serde_json::Value>,
+    current_sni_relays: Vec<SniRelayRule>,
 
     xray_proc: Option<ManagedChild>,
     singbox_proc: Option<ManagedChild>,
@@ -158,6 +160,7 @@ impl ProcessManager {
             current_inbounds: Vec::new(),
             current_routing_rules: Vec::new(),
             current_xray_profile: None,
+            current_sni_relays: Vec::new(),
             xray_proc: None,
             singbox_proc: None,
             naive_procs: HashMap::new(),
@@ -289,11 +292,22 @@ impl ProcessManager {
         routing_rules: &[RoutingRuleConfig],
         xray_profile: Option<&serde_json::Value>,
     ) -> Result<(), String> {
+        self.prevalidate_config_with_relays(inbounds, routing_rules, xray_profile, &[])
+            .await
+    }
+
+    pub async fn prevalidate_config_with_relays(
+        &self,
+        inbounds: &[InboundConfig],
+        routing_rules: &[RoutingRuleConfig],
+        xray_profile: Option<&serde_json::Value>,
+        sni_relays: &[SniRelayRule],
+    ) -> Result<(), String> {
         for ib in inbounds {
             validate_inbound(ib)?;
         }
 
-        let remapped = remap_inbounds(inbounds)?;
+        let remapped = remap_inbounds_with_relays(inbounds, sni_relays)?;
         let tmp_path = std::env::temp_dir().join(format!("mypanel-preval-{}", uuid::Uuid::new_v4()));
         tokio::fs::create_dir_all(&tmp_path)
             .await
@@ -465,7 +479,18 @@ impl ProcessManager {
         routing_rules: Vec<RoutingRuleConfig>,
         xray_profile: Option<serde_json::Value>,
     ) -> Result<ApplyOutcome, String> {
-        let had_snapshot = !self.current_inbounds.is_empty();
+        self.apply_config_with_relays(inbounds, routing_rules, xray_profile, Vec::new())
+            .await
+    }
+
+    pub async fn apply_config_with_relays(
+        &mut self,
+        inbounds: Vec<InboundConfig>,
+        routing_rules: Vec<RoutingRuleConfig>,
+        xray_profile: Option<serde_json::Value>,
+        sni_relays: Vec<SniRelayRule>,
+    ) -> Result<ApplyOutcome, String> {
+        let had_snapshot = !self.current_inbounds.is_empty() || !self.current_sni_relays.is_empty();
         let prev_inbounds = if had_snapshot {
             Some(self.current_inbounds.clone())
         } else {
@@ -473,9 +498,10 @@ impl ProcessManager {
         };
         let prev_rules = self.current_routing_rules.clone();
         let prev_profile = self.current_xray_profile.clone();
+        let prev_relays = self.current_sni_relays.clone();
 
         match self
-            .apply_config_inner(inbounds, routing_rules, xray_profile, false, false)
+            .apply_config_inner(inbounds, routing_rules, xray_profile, sni_relays, false, false)
             .await
         {
             Ok(outcome) => Ok(outcome),
@@ -490,7 +516,14 @@ impl ProcessManager {
                         .await;
                     self.rollback_count = self.rollback_count.saturating_add(1);
                     match self
-                        .apply_config_inner(rollback_inbounds, prev_rules, prev_profile, true, true)
+                        .apply_config_inner(
+                            rollback_inbounds,
+                            prev_rules,
+                            prev_profile,
+                            prev_relays,
+                            true,
+                            true,
+                        )
                         .await
                     {
                         Ok(_) => {
@@ -518,10 +551,11 @@ impl ProcessManager {
         inbounds: Vec<InboundConfig>,
         routing_rules: Vec<RoutingRuleConfig>,
         xray_profile: Option<serde_json::Value>,
+        sni_relays: Vec<SniRelayRule>,
         force_restart: bool,
         heal: bool,
     ) -> Result<ApplyOutcome, String> {
-        let profile_changed = xray_profile != self.current_xray_profile;
+        let profile_changed = xray_profile != self.current_xray_profile || sni_relays != self.current_sni_relays;
         let has_applied_before = !self.current_inbounds.is_empty() || self.any_core_running();
         if !force_restart && !heal && has_applied_before && !profile_changed {
             match diff_configs(
@@ -578,10 +612,15 @@ impl ProcessManager {
         }
 
         // Validate everything BEFORE stopping existing cores
-        self.prevalidate_config_with_profile(&inbounds, &routing_rules, xray_profile.as_ref())
-            .await?;
+        self.prevalidate_config_with_relays(
+            &inbounds,
+            &routing_rules,
+            xray_profile.as_ref(),
+            &sni_relays,
+        )
+        .await?;
 
-        let remapped = remap_inbounds(&inbounds)?;
+        let remapped = remap_inbounds_with_relays(&inbounds, &sni_relays)?;
         let fingerprints = core_fingerprints(
             &remapped,
             &routing_rules,
@@ -1010,8 +1049,12 @@ impl ProcessManager {
             }
         }
 
-        for warning in
-            crate::firewall::sync_ports_for_inbounds(&self.config.config_dir, &inbounds).await
+        for warning in crate::firewall::sync_ports_for_inbounds_and_relays(
+            &self.config.config_dir,
+            &inbounds,
+            &sni_relays,
+        )
+        .await
         {
             self.logs.push("firewall", "warn", warning).await;
         }
@@ -1025,6 +1068,7 @@ impl ProcessManager {
         self.current_inbounds = inbounds;
         self.current_routing_rules = routing_rules;
         self.current_xray_profile = xray_profile;
+        self.current_sni_relays = sni_relays;
         self.healing_enabled = true;
         self.last_apply_mode = Some(if heal { "heal_restart" } else { "full_restart" }.to_string());
         self.last_apply_ops = None;
@@ -1163,8 +1207,9 @@ impl ProcessManager {
         let inbounds = self.current_inbounds.clone();
         let rules = self.current_routing_rules.clone();
         let profile = self.current_xray_profile.clone();
+        let relays = self.current_sni_relays.clone();
         match self
-            .apply_config_inner(inbounds, rules, profile, false, true)
+            .apply_config_inner(inbounds, rules, profile, relays, false, true)
             .await
         {
             Ok(_) => {
@@ -1193,11 +1238,12 @@ impl ProcessManager {
         let inbounds = self.current_inbounds.clone();
         let rules = self.current_routing_rules.clone();
         let profile = self.current_xray_profile.clone();
-        if inbounds.is_empty() {
+        let relays = self.current_sni_relays.clone();
+        if inbounds.is_empty() && relays.is_empty() {
             self.stop_all().await;
             return Ok(ApplyOutcome::NoChange);
         }
-        self.apply_config_inner(inbounds, rules, profile, true, false).await
+        self.apply_config_inner(inbounds, rules, profile, relays, true, false).await
     }
 
     async fn stop_xray(&mut self) {

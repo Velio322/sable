@@ -531,6 +531,58 @@ export const clientsApi = {
     >(`/clients/${id}/stats`, { params: { days } });
     return Array.isArray(data) ? data : [];
   },
+  subXray: async (
+    id: string,
+    payload: {
+      userAgent?: string;
+      format?: string;
+      ip?: string;
+      hwid?: string;
+      deviceOs?: string;
+      deviceModel?: string;
+      externalSquadId?: string;
+    },
+  ): Promise<{
+    clientUsername: string;
+    detectedFormat: string;
+    detectedProfile: string;
+    externalSquadName?: string | null;
+    srrTrace: Array<{
+      id: string;
+      name: string;
+      priority: number;
+      matched: boolean;
+      action: string;
+      dropSocket: boolean;
+      rejectStatus?: number | null;
+      overrideFormat?: string | null;
+      templateId?: string | null;
+    }>;
+    hwidCheck: {
+      wouldAllow: boolean;
+      existingDevices: number;
+      deviceLimit?: number | null;
+      alreadyBound: boolean;
+      requireHwid: boolean;
+    };
+    headers: Array<{ name: string; value: string }>;
+    compatibilityWarnings: Array<{
+      inboundId: string;
+      inboundTag: string;
+      code: string;
+      severity: 'info' | 'warn' | 'error';
+      affectedApps: string[];
+      message: string;
+      autofixAction?: string | null;
+    }>;
+    entriesCount: number;
+    rawLength: number;
+    decodedBody: string;
+    renderError?: string | null;
+  }> => {
+    const { data } = await api.post(`/clients/${id}/sub-xray`, payload);
+    return data;
+  },
 };
 
 export const nodesApi = {
@@ -823,6 +875,55 @@ export const inboundsApi = {
     payload: { profileName?: string; config: unknown; push?: boolean; syncInbounds?: boolean },
   ): Promise<{ saved: boolean; pushed: boolean; validation: import('@/types').XrayValidationResult }> => {
     const { data } = await api.put(`/inbounds/xray-profile/${nodeId}`, payload);
+    return data;
+  },
+  e2eTest: async (
+    id: string,
+    modes?: string[],
+  ): Promise<{
+    inboundId: string;
+    tag: string;
+    protocol: string;
+    nodeAddress: string;
+    xrayBinaryAvailable: boolean;
+    decoy: {
+      url?: string | null;
+      reachable: boolean;
+      httpStatus?: number | null;
+      certCn?: string | null;
+      certValid?: boolean | null;
+      tls13: boolean;
+      h2: boolean;
+      rttMs?: number | null;
+      error?: string | null;
+    };
+    modes: Array<{
+      mode: string;
+      ok: boolean;
+      rttMs: number;
+      exitIp?: string | null;
+      error?: string | null;
+      hint?: string | null;
+    }>;
+    compatibility: {
+      issues: Array<{
+        code: string;
+        severity: 'info' | 'warn' | 'error';
+        affectedApps: string[];
+        message: string;
+        autofixAction?: string | null;
+      }>;
+      matrix: Array<{ app: string; compatible: boolean; note?: string | null }>;
+    };
+  }> => {
+    const { data } = await api.post(`/inbounds/${id}/e2e-test`, modes ? { modes } : {});
+    return data;
+  },
+  autofix: async (
+    id: string,
+    action: string,
+  ): Promise<{ fixed: boolean; action: string; stream: unknown }> => {
+    const { data } = await api.post(`/inbounds/${id}/autofix`, { action });
     return data;
   },
 };
@@ -1493,6 +1594,15 @@ export const awgApi = {
     s1?: number;
     s2?: number;
     endpoint?: string;
+    awgVersion?: string;
+    mimicryPreset?: string;
+    s3?: number;
+    s4?: number;
+    i1?: string;
+    i2?: string;
+    i3?: string;
+    i4?: string;
+    i5?: string;
   }): Promise<AwgInterface> => {
     const { data } = await api.post<AwgInterface>('/awg/interfaces', payload);
     return data;
@@ -1556,5 +1666,335 @@ export const pluginsApi = {
   },
   delete: async (id: string): Promise<void> => {
     await api.delete(`/plugins/${id}`);
+  },
+};
+
+export interface SniRelay {
+  id: string;
+  name: string;
+  entryNodeId: string;
+  entryNodeName?: string;
+  entryNodeHost?: string;
+  entryPort: number;
+  exitNodeId?: string | null;
+  exitNodeName?: string | null;
+  exitHost: string;
+  exitPort: number;
+  sni: string;
+  hostId?: string | null;
+  autoHost: boolean;
+  mode: 'agent' | 'haproxy';
+  enabled: boolean;
+  status: string;
+  lastLatencyMs?: number | null;
+  haproxySnippet?: string;
+  createdAt?: string;
+}
+
+export const relaysApi = {
+  list: async (): Promise<SniRelay[]> => {
+    const { data } = await api.get<SniRelay[]>('/relays');
+    return Array.isArray(data) ? data : [];
+  },
+  create: async (payload: {
+    name: string;
+    entryNodeId: string;
+    entryPort?: number;
+    exitNodeId?: string;
+    exitInboundId?: string;
+    exitHost?: string;
+    exitPort?: number;
+    sni: string;
+    mode?: 'agent' | 'haproxy';
+    autoHost?: boolean;
+    enabled?: boolean;
+  }): Promise<SniRelay> => {
+    const { data } = await api.post<SniRelay>('/relays', payload);
+    return data;
+  },
+  update: async (id: string, payload: Partial<SniRelay>): Promise<void> => {
+    await api.put(`/relays/${id}`, payload);
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/relays/${id}`);
+  },
+  probe: async (id: string): Promise<{ status: string; entryReachable: boolean; latencyMs?: number | null }> => {
+    const { data } = await api.post(`/relays/${id}/probe`);
+    return data;
+  },
+};
+
+export const revisionsApi = {
+  list: async (nodeId: string): Promise<Array<{
+    id: string;
+    revision: number;
+    actorName?: string | null;
+    reason?: string | null;
+    configHash: string;
+    canaryStatus: string;
+    canaryDetail?: string | null;
+    inboundCount: number;
+    createdAt: string;
+  }>> => {
+    const { data } = await api.get(`/nodes/${nodeId}/revisions`);
+    return Array.isArray(data) ? data : [];
+  },
+  get: async (nodeId: string, revId: string): Promise<{
+    id: string;
+    revision: number;
+    previousRevision?: number | null;
+    actorName?: string | null;
+    reason?: string | null;
+    configHash: string;
+    canaryStatus: string;
+    createdAt: string;
+    summary: { added: string[]; removed: string[]; changed: string[] };
+    currentPretty: string;
+    previousPretty: string;
+    diffLines: Array<{ kind: 'added' | 'removed'; line: string }>;
+  }> => {
+    const { data } = await api.get(`/nodes/${nodeId}/revisions/${revId}`);
+    return data;
+  },
+  rollback: async (nodeId: string, revId: string): Promise<{ rolledBackTo: number; restoredInbounds: number }> => {
+    const { data } = await api.post(`/nodes/${nodeId}/revisions/${revId}/rollback`);
+    return data;
+  },
+  canaryApply: async (nodeId: string, autoRollback = true): Promise<{
+    status: string;
+    testedModes: number;
+    failedModes: number;
+    rolledBackTo?: number | null;
+    tests: unknown[];
+  }> => {
+    const { data } = await api.post(`/nodes/${nodeId}/canary-apply`, { autoRollback });
+    return data;
+  },
+};
+
+export const probesApi = {
+  matrix: async (): Promise<{
+    matrix: Array<{
+      sourceKey: string;
+      probeSource: string;
+      asn?: string | null;
+      isp?: string | null;
+      targetNodeId?: string | null;
+      nodeName?: string | null;
+      targetHost: string;
+      status: string;
+      blocked: boolean;
+      rttMs?: number | null;
+      regime: string;
+      lastSeenAt: string;
+    }>;
+    recentReports: Array<{
+      id: string;
+      probeSource: string;
+      asn?: string | null;
+      isp?: string | null;
+      targetHost: string;
+      nodeName?: string | null;
+      status: string;
+      rttMs?: number | null;
+      regime: string;
+      createdAt: string;
+    }>;
+  }> => {
+    const { data } = await api.get('/probes/matrix');
+    return data;
+  },
+  getToken: async (): Promise<{ token: string; ingestUrl: string; cliExample: string }> => {
+    const { data } = await api.get('/probes/token');
+    return data;
+  },
+  rotateToken: async (): Promise<{ token: string; ingestUrl: string }> => {
+    const { data } = await api.post('/probes/token');
+    return data;
+  },
+  listFailoverRules: async (): Promise<Array<{
+    id: string;
+    name: string;
+    matchAsn?: string | null;
+    matchIsp?: string | null;
+    blockedNodeId: string;
+    blockedNodeName: string;
+    fallbackRelayId?: string | null;
+    fallbackRelayName?: string | null;
+    fallbackHostTag?: string | null;
+    autoTriggered: boolean;
+    active: boolean;
+    enabled: boolean;
+    lastTriggeredAt?: string | null;
+  }>> => {
+    const { data } = await api.get('/probes/failover-rules');
+    return Array.isArray(data) ? data : [];
+  },
+  createFailoverRule: async (payload: {
+    name: string;
+    matchAsn?: string;
+    matchIsp?: string;
+    blockedNodeId: string;
+    fallbackRelayId?: string;
+    fallbackHostTag?: string;
+  }): Promise<{ id: string; name: string }> => {
+    const { data } = await api.post('/probes/failover-rules', payload);
+    return data;
+  },
+  toggleFailoverRule: async (id: string): Promise<{ active: boolean }> => {
+    const { data } = await api.post(`/probes/failover-rules/${id}/toggle`);
+    return data;
+  },
+  deleteFailoverRule: async (id: string): Promise<void> => {
+    await api.delete(`/probes/failover-rules/${id}`);
+  },
+};
+
+export const slipstreamApi = {
+  list: async (): Promise<Array<{
+    id: string;
+    nodeId: string;
+    nodeName: string;
+    nodeHost: string;
+    name: string;
+    domain: string;
+    listenPort: number;
+    targetAddr: string;
+    resolvers: string[];
+    enabled: boolean;
+    createdAt: string;
+  }>> => {
+    const { data } = await api.get('/slipstream');
+    return Array.isArray(data) ? data : [];
+  },
+  create: async (payload: {
+    nodeId: string;
+    name: string;
+    domain: string;
+    listenPort?: number;
+    targetAddr?: string;
+    resolvers?: string[];
+  }): Promise<{ id: string }> => {
+    const { data } = await api.post('/slipstream', payload);
+    return data;
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/slipstream/${id}`);
+  },
+  deployGuide: async (id: string): Promise<{
+    domain: string;
+    dnsRecords: Array<{ type: string; name: string; value: string }>;
+    serverScript: string;
+    clientCommand: string;
+  }> => {
+    const { data } = await api.get(`/slipstream/${id}/deploy-guide`);
+    return data;
+  },
+};
+
+export interface ClientRoutingProfile {
+  id: string;
+  name: string;
+  description?: string | null;
+  preset: string;
+  directDomains: string[];
+  proxyDomains: string[];
+  blockDomains: string[];
+  directIps: string[];
+  wifiSsidDirect: string[];
+  proxyIcmp: boolean;
+  externalSquadId?: string | null;
+  externalSquadName?: string | null;
+  enabled: boolean;
+  createdAt?: string;
+}
+
+export const routingProfilesApi = {
+  list: async (): Promise<ClientRoutingProfile[]> => {
+    const { data } = await api.get<ClientRoutingProfile[]>('/routing-profiles');
+    return Array.isArray(data) ? data : [];
+  },
+  presets: async (): Promise<Array<Omit<ClientRoutingProfile, 'enabled' | 'createdAt'> & { preset?: string }>> => {
+    const { data } = await api.get('/routing-profiles/presets');
+    return Array.isArray(data) ? data : [];
+  },
+  create: async (payload: Partial<ClientRoutingProfile>): Promise<{ id: string }> => {
+    const { data } = await api.post('/routing-profiles', payload);
+    return data;
+  },
+  update: async (id: string, payload: Partial<ClientRoutingProfile>): Promise<void> => {
+    await api.put(`/routing-profiles/${id}`, payload);
+  },
+  delete: async (id: string): Promise<void> => {
+    await api.delete(`/routing-profiles/${id}`);
+  },
+  compile: async (id: string): Promise<{ singbox: string; xray: string; mihomo: string; happ: string }> => {
+    const { data } = await api.post(`/routing-profiles/${id}/compile`);
+    return data;
+  },
+};
+
+export const copilotApi = {
+  getConfig: async (): Promise<{ provider: string; apiUrl: string; model: string; hasApiKey: boolean }> => {
+    const { data } = await api.get('/copilot/config');
+    return data;
+  },
+  saveConfig: async (payload: { provider?: string; apiUrl?: string; model?: string; apiKey?: string }): Promise<void> => {
+    await api.put('/copilot/config', payload);
+  },
+  chat: async (messages: Array<{ role: string; content: string }>): Promise<{
+    provider: string;
+    reply: string;
+    toolCalls: Array<{ name: string; summary: string }>;
+    proposedActions: Array<{
+      id: string;
+      label: string;
+      actionType: string;
+      args: Record<string, unknown>;
+    }>;
+  }> => {
+    const { data } = await api.post('/copilot/chat', { messages });
+    return data;
+  },
+  executeAction: async (actionType: string, args: Record<string, unknown>): Promise<unknown> => {
+    const { data } = await api.post('/copilot/execute-action', { actionType, args });
+    return data;
+  },
+};
+
+export const tmaApi = {
+  auth: async (payload: { initData?: string; subToken?: string }): Promise<{ token: string; clientId: string }> => {
+    const { data } = await axios.post('/api/v1/tma/auth', payload);
+    return data;
+  },
+  me: async (tmaToken: string): Promise<{
+    client: {
+      id: string;
+      username: string;
+      usedTraffic: number;
+      trafficLimit: number;
+      expireAt?: string | null;
+      deviceLimit?: number | null;
+      onHold: boolean;
+      banned: boolean;
+    };
+    subUrl: string;
+    deepLinks: { happ: string; incy?: string | null; hiddify: string; v2raytun: string; singbox: string };
+    devices: Array<{ id: string; hwid: string; os?: string | null; model?: string | null; ip?: string | null; lastSeenAt: string }>;
+    nodes: Array<{ id: string; name: string; country?: string | null; status: string; pingMs?: number | null }>;
+  }> => {
+    const { data } = await axios.get('/api/v1/tma/me', { headers: { Authorization: `Bearer ${tmaToken}` } });
+    return data;
+  },
+  deleteDevice: async (tmaToken: string, deviceId: string): Promise<void> => {
+    await axios.delete(`/api/v1/tma/devices/${deviceId}`, { headers: { Authorization: `Bearer ${tmaToken}` } });
+  },
+  diagnose: async (tmaToken: string): Promise<{
+    summary: string;
+    recommendedNode?: string | null;
+    checks: Array<{ name: string; panelStatus: string; tcp443Ok: boolean; rttMs: number }>;
+  }> => {
+    const { data } = await axios.post('/api/v1/tma/diagnose', {}, { headers: { Authorization: `Bearer ${tmaToken}` } });
+    return data;
   },
 };

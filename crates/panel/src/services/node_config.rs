@@ -6,7 +6,7 @@ use crate::services::protocol_credentials::{
 };
 use crate::state::AppState;
 use chrono::NaiveDateTime;
-use mypanel_proto::{InboundConfig, NodeUser, PortShareConfig, RoutingRuleConfig};
+use mypanel_proto::{InboundConfig, NodeUser, PortShareConfig, RoutingRuleConfig, SniRelayRule};
 use serde_json::{Map, Value};
 use sqlx::Row;
 use std::collections::HashMap;
@@ -422,6 +422,35 @@ pub async fn build_routing_rules(
             inbound_tag: r.try_get::<Option<Vec<String>>, _>("inbound_tag")?.unwrap_or_default(),
             outbound_tag: r.try_get("outbound_tag")?,
             balancer_tag: r.try_get("balancer_tag")?,
+        });
+    }
+    Ok(out)
+}
+
+pub async fn build_sni_relays(
+    state: &AppState,
+    node_id: &str,
+) -> AppResult<Vec<SniRelayRule>> {
+    let rows = sqlx::query(
+        r#"SELECT id, "entryPort" AS entry_port, sni, "exitHost" AS exit_host, "exitPort" AS exit_port
+           FROM "SniRelay"
+           WHERE "entryNodeId" = $1 AND enabled = true AND mode = 'agent'
+           ORDER BY "entryPort" ASC, sni ASC"#,
+    )
+    .bind(node_id)
+    .fetch_all(&state.db)
+    .await?;
+
+    let mut out = Vec::with_capacity(rows.len());
+    for r in rows {
+        let ep: i32 = r.try_get("entry_port")?;
+        let xp: i32 = r.try_get("exit_port")?;
+        out.push(SniRelayRule {
+            id: r.try_get("id")?,
+            listen_port: u16::try_from(ep).unwrap_or(443),
+            sni: r.try_get("sni")?,
+            target_host: r.try_get("exit_host")?,
+            target_port: u16::try_from(xp).unwrap_or(443),
         });
     }
     Ok(out)

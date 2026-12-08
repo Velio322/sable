@@ -56,6 +56,7 @@ interface InboundBladeCardProps {
   onToggle: (id: string) => void;
   onDelete: (id: string) => void;
   onProbe?: (id: string) => void;
+  onE2eTest?: (id: string) => void;
   onDismissProbe?: (id: string) => void;
 }
 
@@ -112,6 +113,7 @@ export function InboundBladeCard({
   onToggle,
   onDelete,
   onProbe,
+  onE2eTest,
   onDismissProbe,
 }: InboundBladeCardProps) {
   const { t } = useTranslation();
@@ -239,6 +241,12 @@ export function InboundBladeCard({
                 <DropdownMenuItem onClick={() => onProbe(inbound.id)} disabled={probing}>
                   <Activity className="h-3.5 w-3.5" />
                   <span>{isRu ? 'Проверить (Probe)' : 'Probe inbound'}</span>
+                </DropdownMenuItem>
+              )}
+              {onE2eTest && (
+                <DropdownMenuItem onClick={() => onE2eTest(inbound.id)}>
+                  <ShieldCheck className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>{isRu ? 'E2E Handshake Test' : 'E2E Handshake Test'}</span>
                 </DropdownMenuItem>
               )}
               <DropdownMenuItem onClick={() => onToggle(inbound.id)}>

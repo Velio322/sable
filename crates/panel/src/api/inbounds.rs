@@ -1,10 +1,10 @@
-use crate::api::common::{like_pattern, ok, valid_id, AppJson};
+use crate::api::common::{like_pattern, ok, valid_id, AppJson, OptionalJson};
 use crate::audit::{self, AuditEntry};
 use crate::auth::extract::AuthUser;
 use crate::db::enums::{DbProtocol, Protocol};
 use crate::error::{AppError, AppResult};
 use crate::net::{user_agent, ClientIp};
-use crate::services::{inbound_checks, node_client, node_config, outbox, sni_probe, xray_studio};
+use crate::services::{e2e_probe, inbound_checks, node_client, node_config, outbox, sni_probe, xray_studio};
 use crate::state::AppState;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, StatusCode};
@@ -32,6 +32,8 @@ pub fn router() -> Router<AppState> {
         .route("/{id}", get(get_one).put(update).delete(remove))
         .route("/{id}/toggle", post(toggle))
         .route("/{id}/probe", post(probe_inbound))
+        .route("/{id}/e2e-test", post(e2e_test_inbound))
+        .route("/{id}/autofix", post(autofix_inbound))
         .route("/{id}/port-share", post(create_port_share))
         .route(
             "/{inbound_id}/port-share/{id}",
@@ -1610,6 +1612,121 @@ async fn scan_sni(
     Ok(Json(json!({
         "results": results,
         "recommended": recommended,
+    })))
+}
+
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct E2eTestReq {
+    modes: Option<Vec<String>>,
+}
+
+async fn e2e_test_inbound(
+    State(state): State<AppState>,
+    user: AuthUser,
+    Path(id): Path<String>,
+    OptionalJson(body): OptionalJson<E2eTestReq>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    valid_id(&id)?;
+    let modes = body.modes;
+    let report = e2e_probe::run_e2e_handshake_test(&state, &id, modes).await?;
+    Ok(Json(serde_json::to_value(report).map_err(|e| AppError::internal(e.to_string()))?))
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AutofixInboundReq {
+    action: String,
+}
+
+async fn autofix_inbound(
+    State(state): State<AppState>,
+    user: AuthUser,
+    ClientIp(ip): ClientIp,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    AppJson(body): AppJson<AutofixInboundReq>,
+) -> AppResult<Json<Value>> {
+    user.require_admin()?;
+    valid_id(&id)?;
+
+    let row = sqlx::query(
+        r#"SELECT id, "nodeId", protocol, settings, stream FROM "Inbound" WHERE id = $1"#,
+    )
+    .bind(&id)
+    .fetch_optional(&state.db)
+    .await?
+    .ok_or_else(|| AppError::not_found("Inbound not found"))?;
+
+    let node_id: String = row.try_get("nodeId")?;
+    let db_proto: DbProtocol = row.try_get("protocol")?;
+    let protocol = Protocol::from(db_proto);
+    let settings: Value = row.try_get("settings")?;
+    let mut stream: Value = row.try_get("stream")?;
+
+    let obj = stream
+        .as_object_mut()
+        .ok_or_else(|| AppError::bad_request("Inbound stream is not an object"))?;
+
+    match body.action.trim() {
+        "remove_mldsa65" => {
+            obj.remove("mldsa65Seed");
+            obj.remove("mldsa65Verify");
+            if let Some(reality) = obj.get_mut("realitySettings").and_then(Value::as_object_mut) {
+                reality.remove("mldsa65Seed");
+                reality.remove("mldsa65Verify");
+            }
+        }
+        "set_xhttp_mode_auto" => {
+            if let Some(xhttp) = obj.get_mut("xhttpSettings").and_then(Value::as_object_mut) {
+                xhttp.insert("mode".to_string(), json!("auto"));
+            } else {
+                obj.insert("xhttpSettings".to_string(), json!({ "mode": "auto", "path": "/xh" }));
+            }
+        }
+        "set_h2_alpn" => {
+            let alpn = json!(["h2", "http/1.1"]);
+            obj.insert("alpn".to_string(), alpn.clone());
+            if let Some(reality) = obj.get_mut("realitySettings").and_then(Value::as_object_mut) {
+                reality.insert("alpn".to_string(), alpn);
+            }
+        }
+        other => {
+            return Err(AppError::validation(
+                "action",
+                format!("Unsupported autofix action: {other}"),
+            ));
+        }
+    }
+
+    let now = crate::db::now();
+    sqlx::query(r#"UPDATE "Inbound" SET stream = $1, "updatedAt" = $2 WHERE id = $3"#)
+        .bind(&stream)
+        .bind(now)
+        .bind(&id)
+        .execute(&state.db)
+        .await?;
+
+    outbox::spawn_push_config(state.clone(), node_id);
+    state.invalidate_derived();
+
+    let compatibility = e2e_probe::analyze_inbound_compatibility(protocol, &settings, &stream);
+    audit::spawn(
+        &state.db,
+        AuditEntry::new("AUTOFIX", "inbound")
+            .user(&user.id)
+            .resource_id(&id)
+            .details(json!({ "action": body.action }))
+            .ip(&*ip)
+            .user_agent(user_agent(&headers)),
+    );
+
+    Ok(Json(json!({
+        "fixed": true,
+        "action": body.action,
+        "stream": stream,
+        "compatibility": compatibility,
     })))
 }
 

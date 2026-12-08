@@ -171,6 +171,17 @@ pub enum Envelope {
     SessionsList(SessionsList),
 }
 
+/// SNI-passthrough relay rule evaluated on public TCP ports before local backends.
+#[derive(Debug, Clone, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct SniRelayRule {
+    pub id: String,
+    pub listen_port: u16,
+    pub sni: String,
+    pub target_host: String,
+    pub target_port: u16,
+}
+
 /// Master -> Worker configuration synchronization command.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -184,6 +195,8 @@ pub struct ConfigUpdate {
     pub routing_rules: Vec<RoutingRuleConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xray_profile: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sni_relays: Vec<SniRelayRule>,
     #[serde(default)]
     pub timestamp: i64,
 }
@@ -198,6 +211,8 @@ pub struct ApplyConfigRequest {
     pub routing_rules: Vec<RoutingRuleConfig>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub xray_profile: Option<Value>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sni_relays: Vec<SniRelayRule>,
 }
 
 /// Response returned by the node agent's `POST /api/config`.

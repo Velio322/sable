@@ -52,6 +52,11 @@ const NodeTelemetryChart = lazy(() =>
     default: m.NodeTelemetryChart,
   })),
 );
+const NodeRevisionsPanel = lazy(() =>
+  import('@/components/nodes/NodeRevisionsPanel').then((m) => ({
+    default: m.NodeRevisionsPanel,
+  })),
+);
 import { clientsApi, coresApi, getApiErrorMessage, monitoringApi, nodesApi } from '@/lib/api';
 import { PROTOCOL_COLORS, cn, formatBps, formatBytes, formatDateTime } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
@@ -69,6 +74,7 @@ const VALID_TABS = new Set([
   'updates',
   'logs',
   'sessions',
+  'revisions',
   'doctor',
 ]);
 
@@ -683,6 +689,9 @@ export function NodeDetailPage() {
           <TabsTrigger value="logs">{isRu ? 'Логи' : 'Live Logs'}</TabsTrigger>
           <TabsTrigger value="sessions">
             {isRu ? `Сессии (${sessions.length})` : `Active Sessions (${sessions.length})`}
+          </TabsTrigger>
+          <TabsTrigger value="revisions">
+            {isRu ? 'Ревизии / Canary' : 'Revisions / Canary'}
           </TabsTrigger>
           <TabsTrigger value="doctor" className="gap-1.5">
             <Stethoscope className="h-3.5 w-3.5" />
@@ -1389,6 +1398,12 @@ export function NodeDetailPage() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="revisions" className="space-y-4">
+          <Suspense fallback={null}>
+            <NodeRevisionsPanel nodeId={id} />
+          </Suspense>
         </TabsContent>
 
         <TabsContent value="doctor" className="space-y-4">

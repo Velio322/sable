@@ -43,6 +43,42 @@ struct CreateInterfaceReq {
     s1: Option<i32>,
     s2: Option<i32>,
     endpoint: Option<String>,
+    awg_version: Option<String>,
+    mimicry_preset: Option<String>,
+    s3: Option<i32>,
+    s4: Option<i32>,
+    i1: Option<String>,
+    i2: Option<String>,
+    i3: Option<String>,
+    i4: Option<String>,
+    i5: Option<String>,
+}
+
+fn resolve_awg2_cps(
+    version: &str,
+    preset: Option<&str>,
+    i1: Option<String>,
+    s3: Option<i32>,
+    s4: Option<i32>,
+) -> (String, Option<i32>, Option<i32>, Option<String>) {
+    let ver = if version.trim() == "2.0" { "2.0" } else { "1.5" };
+    if ver != "2.0" {
+        return ("1.5".to_string(), s3, s4, i1);
+    }
+    let eff_s3 = s3.or(Some(24));
+    let eff_s4 = s4.or(Some(32));
+    let clean_i1 = i1
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string)
+        .or_else(|| match preset.unwrap_or("none").trim().to_ascii_lowercase().as_str() {
+            "dns" => Some("<b 0x1a2b01000001000000000000><c><r 16><t>".to_string()),
+            "quic" => Some("<b 0xc00000000108><r 24><t><rc 8>".to_string()),
+            "sip" => Some("<b 0x494e564954452073><r 32><t>".to_string()),
+            _ => None,
+        });
+    ("2.0".to_string(), eff_s3, eff_s4, clean_i1)
 }
 
 #[derive(Debug, Deserialize)]
@@ -133,7 +169,7 @@ pub(crate) fn render_awg_client_config(
     listen_port: i32,
     allowed_ips: &str,
 ) -> String {
-    format!(
+    let mut s = format!(
         "[Interface]\n\
          PrivateKey = {peer_priv}\n\
          Address = {assigned_ip}\n\
@@ -147,14 +183,50 @@ pub(crate) fn render_awg_client_config(
          H1 = {h1}\n\
          H2 = {h2}\n\
          H3 = {h3}\n\
-         H4 = {h4}\n\n\
-         [Peer]\n\
+         H4 = {h4}\n"
+    );
+    s.push_str(&format!(
+        "\n[Peer]\n\
          PublicKey = {server_pub}\n\
          PresharedKey = {preshared_key}\n\
          Endpoint = {endpoint_host}:{listen_port}\n\
          AllowedIPs = {allowed_ips}\n\
          PersistentKeepalive = 25\n"
-    )
+    ));
+    s
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn append_awg2_fields(
+    cfg: &mut String,
+    s3: Option<i32>,
+    s4: Option<i32>,
+    i1: Option<&str>,
+    i2: Option<&str>,
+    i3: Option<&str>,
+    i4: Option<&str>,
+    i5: Option<&str>,
+) {
+    let mut extras = String::new();
+    if let Some(v) = s3 {
+        extras.push_str(&format!("S3 = {v}\n"));
+    }
+    if let Some(v) = s4 {
+        extras.push_str(&format!("S4 = {v}\n"));
+    }
+    for (label, val) in [("I1", i1), ("I2", i2), ("I3", i3), ("I4", i4), ("I5", i5)] {
+        if let Some(s) = val.map(str::trim).filter(|s| !s.is_empty()) {
+            extras.push_str(&format!("{label} = {s}\n"));
+        }
+    }
+    if extras.is_empty() {
+        return;
+    }
+    if let Some(idx) = cfg.find("\n[Peer]") {
+        cfg.insert_str(idx + 1, &extras);
+    } else {
+        cfg.push_str(&extras);
+    }
 }
 
 async fn list_interfaces(
@@ -166,6 +238,7 @@ async fn list_interfaces(
         r#"SELECT a.id, a."nodeId", n.name AS node_name, n.host AS node_host,
                   a.name, a."listenPort", a.subnet, a."serverIp", a."publicKey",
                   a.dns, a.mtu, a.jc, a.jmin, a.jmax, a.s1, a.s2, a.h1, a.h2, a.h3, a.h4,
+                  a."awgVersion", a.s3, a.s4, a.i1, a.i2, a.i3, a.i4, a.i5,
                   a.endpoint, a.enabled, a."createdAt",
                   (SELECT COUNT(*) FROM "AwgPeer" p WHERE p."interfaceId" = a.id) AS peer_count
            FROM "AwgInterface" a
@@ -199,6 +272,14 @@ async fn list_interfaces(
             "h2": r.try_get::<i64, _>("h2")?,
             "h3": r.try_get::<i64, _>("h3")?,
             "h4": r.try_get::<i64, _>("h4")?,
+            "awgVersion": r.try_get::<String, _>("awgVersion").unwrap_or_else(|_| "1.5".to_string()),
+            "s3": r.try_get::<Option<i32>, _>("s3").ok().flatten(),
+            "s4": r.try_get::<Option<i32>, _>("s4").ok().flatten(),
+            "i1": r.try_get::<Option<String>, _>("i1").ok().flatten(),
+            "i2": r.try_get::<Option<String>, _>("i2").ok().flatten(),
+            "i3": r.try_get::<Option<String>, _>("i3").ok().flatten(),
+            "i4": r.try_get::<Option<String>, _>("i4").ok().flatten(),
+            "i5": r.try_get::<Option<String>, _>("i5").ok().flatten(),
             "endpoint": r.try_get::<Option<String>, _>("endpoint")?,
             "enabled": r.try_get::<bool, _>("enabled")?,
             "peerCount": r.try_get::<i64, _>("peer_count")?,
@@ -274,13 +355,23 @@ async fn create_interface(
         .map(ToString::to_string)
         .or(Some(node_host));
 
+    let (awg_version, eff_s3, eff_s4, eff_i1) = resolve_awg2_cps(
+        body.awg_version.as_deref().unwrap_or("1.5"),
+        body.mimicry_preset.as_deref(),
+        body.i1.clone(),
+        body.s3,
+        body.s4,
+    );
+
     let id = crate::db::new_id();
     let now = crate::db::now();
     sqlx::query(
         r#"INSERT INTO "AwgInterface"
            (id, "nodeId", name, "listenPort", subnet, "serverIp", "publicKey", "privateKey",
-            dns, mtu, jc, jmin, jmax, s1, s2, h1, h2, h3, h4, endpoint, enabled, "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, true, $21, $21)"#,
+            dns, mtu, jc, jmin, jmax, s1, s2, h1, h2, h3, h4,
+            "awgVersion", s3, s4, i1, i2, i3, i4, i5,
+            endpoint, enabled, "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, $18, $19, $20, $21, $22, $23, $24, $25, $26, $27, $28, true, $29, $29)"#,
     )
     .bind(&id)
     .bind(&body.node_id)
@@ -301,6 +392,14 @@ async fn create_interface(
     .bind(h2)
     .bind(h3)
     .bind(h4)
+    .bind(&awg_version)
+    .bind(eff_s3)
+    .bind(eff_s4)
+    .bind(&eff_i1)
+    .bind(body.i2.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(body.i3.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(body.i4.as_deref().map(str::trim).filter(|s| !s.is_empty()))
+    .bind(body.i5.as_deref().map(str::trim).filter(|s| !s.is_empty()))
     .bind(&endpoint)
     .bind(now)
     .execute(&state.db)
@@ -310,6 +409,7 @@ async fn create_interface(
         "id": id,
         "nodeId": body.node_id,
         "name": name,
+        "awgVersion": awg_version,
         "listenPort": listen_port,
         "subnet": subnet,
         "serverIp": server_ip,
@@ -342,7 +442,8 @@ async fn get_server_config(
     user.require_admin()?;
     valid_id(&id)?;
     let r = sqlx::query(
-        r#"SELECT name, "listenPort", "serverIp", "privateKey", mtu, jc, jmin, jmax, s1, s2, h1, h2, h3, h4
+        r#"SELECT name, "listenPort", "serverIp", "privateKey", mtu, jc, jmin, jmax, s1, s2, h1, h2, h3, h4,
+                  s3, s4, i1, i2, i3, i4, i5
            FROM "AwgInterface" WHERE id = $1"#,
     )
     .bind(&id)
@@ -393,6 +494,19 @@ async fn get_server_config(
         r.try_get::<i64, _>("h3")?,
         r.try_get::<i64, _>("h4")?,
     );
+    if let Ok(Some(v)) = r.try_get::<Option<i32>, _>("s3") {
+        cfg.push_str(&format!("S3 = {v}\n"));
+    }
+    if let Ok(Some(v)) = r.try_get::<Option<i32>, _>("s4") {
+        cfg.push_str(&format!("S4 = {v}\n"));
+    }
+    for (col, key) in [("i1", "I1"), ("i2", "I2"), ("i3", "I3"), ("i4", "I4"), ("i5", "I5")] {
+        if let Ok(Some(val)) = r.try_get::<Option<String>, _>(col) {
+            if !val.trim().is_empty() {
+                cfg.push_str(&format!("{key} = {}\n", val.trim()));
+            }
+        }
+    }
 
     for p in peers {
         let pname: String = p.try_get("name")?;
@@ -538,6 +652,7 @@ async fn get_peer_config(
                   p."assignedIp" AS assigned_ip, p."allowedIps" AS allowed_ips,
                   a.name AS iface_name, a."listenPort" AS listen_port, a."publicKey" AS server_pub,
                   a.dns, a.mtu, a.jc, a.jmin, a.jmax, a.s1, a.s2, a.h1, a.h2, a.h3, a.h4,
+                  a.s3, a.s4, a.i1, a.i2, a.i3, a.i4, a.i5,
                   COALESCE(NULLIF(a.endpoint, ''), n.host) AS endpoint_host
            FROM "AwgPeer" p
            JOIN "AwgInterface" a ON a.id = p."interfaceId"
@@ -564,7 +679,7 @@ async fn get_peer_config(
     let endpoint_host: String = r.try_get("endpoint_host")?;
     let listen_port: i32 = r.try_get("listen_port")?;
 
-    let config = render_awg_client_config(
+    let mut config = render_awg_client_config(
         &peer_priv,
         &assigned_ip,
         &r.try_get::<String, _>("dns")?,
@@ -583,6 +698,16 @@ async fn get_peer_config(
         &endpoint_host,
         listen_port,
         &r.try_get::<String, _>("allowed_ips")?,
+    );
+    append_awg2_fields(
+        &mut config,
+        r.try_get::<Option<i32>, _>("s3").ok().flatten(),
+        r.try_get::<Option<i32>, _>("s4").ok().flatten(),
+        r.try_get::<Option<String>, _>("i1").ok().flatten().as_deref(),
+        r.try_get::<Option<String>, _>("i2").ok().flatten().as_deref(),
+        r.try_get::<Option<String>, _>("i3").ok().flatten().as_deref(),
+        r.try_get::<Option<String>, _>("i4").ok().flatten().as_deref(),
+        r.try_get::<Option<String>, _>("i5").ok().flatten().as_deref(),
     );
 
     Ok(Json(json!({

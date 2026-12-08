@@ -475,8 +475,13 @@ async fn handle_command(
 ) {
     match env {
         Envelope::ConfigUpdate(cmd) => {
-            let fingerprint =
-                serde_json::to_string(&(&cmd.inbounds, &cmd.routing_rules, &cmd.xray_profile)).ok();
+            let fingerprint = serde_json::to_string(&(
+                &cmd.inbounds,
+                &cmd.routing_rules,
+                &cmd.xray_profile,
+                &cmd.sni_relays,
+            ))
+            .ok();
             let unchanged = {
                 let last = last_applied_json.lock().await;
                 fingerprint.is_some() && fingerprint == *last
@@ -503,10 +508,11 @@ async fn handle_command(
             let apply_res = {
                 let mut guard = pm.lock().await;
                 guard
-                    .apply_config_with_profile(
+                    .apply_config_with_relays(
                         cmd.inbounds.clone(),
                         cmd.routing_rules.clone(),
                         cmd.xray_profile.clone(),
+                        cmd.sni_relays.clone(),
                     )
                     .await
             };
@@ -522,6 +528,7 @@ async fn handle_command(
                         inbounds: cmd.inbounds,
                         routing_rules: cmd.routing_rules,
                         xray_profile: cmd.xray_profile,
+                        sni_relays: cmd.sni_relays,
                     };
                     if let Ok(bytes) = serde_json::to_vec_pretty(&desired) {
                         let _ = write_atomic_0600(&cfg.desired_config_path(), &bytes).await;
@@ -545,10 +552,11 @@ async fn handle_command(
         Envelope::ApplyConfigRequest(req) => {
             let mut guard = pm.lock().await;
             if guard
-                .apply_config_with_profile(
+                .apply_config_with_relays(
                     req.inbounds.clone(),
                     req.routing_rules.clone(),
                     req.xray_profile.clone(),
+                    req.sni_relays.clone(),
                 )
                 .await
                 .is_ok()

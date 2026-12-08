@@ -95,7 +95,9 @@ pub async fn csrf_origin_check(
             .get(header::AUTHORIZATION)
             .and_then(|v| v.to_str().ok())
             .is_some_and(|v| v.len() > 7 && v[..7].eq_ignore_ascii_case("bearer "));
-        let has_bearer_or_key = has_bearer_auth || headers.contains_key("x-api-key");
+        let has_bearer_or_key = has_bearer_auth
+            || headers.contains_key("x-api-key")
+            || headers.contains_key("x-probe-token");
         let has_cookie = cookie_token_from_headers(headers).is_some();
 
         if !has_bearer_or_key && has_cookie {
