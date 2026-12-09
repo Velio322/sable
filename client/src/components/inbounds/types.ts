@@ -214,6 +214,16 @@ export interface InboundFormState {
   tgwebSecretMode: 'dd' | 'plain';
   tgwebFallbackRoot: string;
 
+  // Sable Core (Anti-TSPU ShortFlow)
+  sableMode: 'short-tcp' | 'tcp';
+  sableMaxCarrierBytes: string;
+  sableObfs: 'tls-fake' | 'random';
+  sableDecoySni: string;
+  sableSplitBytes: string;
+  sableServerMss: string;
+  sablePrivateKey: string;
+  sablePublicKey: string;
+
   // AnyTLS
   anytlsPaddingScheme: string;
   anytlsIdleCheckInterval: string;

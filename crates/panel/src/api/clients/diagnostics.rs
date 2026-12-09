@@ -103,6 +103,15 @@ pub(crate) fn compute_client_app_matrix(
             "hiddify": app_cell(false, Some("telegram_web_only")),
             "karing": app_cell(false, Some("telegram_web_only")),
         }),
+        Proto::Sable => json!({
+            "xray": app_cell(false, Some("requires_sable_client")),
+            "singbox": app_cell(false, Some("requires_sable_client")),
+            "mihomo": app_cell(false, Some("requires_sable_client")),
+            "happ": app_cell(false, Some("requires_sable_client")),
+            "throne": app_cell(false, Some("requires_sable_client")),
+            "hiddify": app_cell(false, Some("requires_sable_client")),
+            "karing": app_cell(false, Some("requires_sable_client")),
+        }),
     }
 }
 

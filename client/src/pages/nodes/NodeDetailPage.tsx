@@ -14,6 +14,7 @@ import {
   HardDrive,
   Network,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -34,6 +35,7 @@ import { Input } from '@/components/ui/input';
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs';
 import { NodeInstallModal } from '@/components/nodes/NodeInstallModal';
 import { NodeLogViewer } from '@/components/nodes/NodeLogViewer';
+import { VpsPayServerPanel } from '@/components/nodes/VpsPayServerPanel';
 import {
   formatRelativeAgo,
   formatUptime,
@@ -76,6 +78,7 @@ const VALID_TABS = new Set([
   'sessions',
   'revisions',
   'doctor',
+  'vps',
 ]);
 
 export function NodeDetailPage() {
@@ -749,6 +752,10 @@ export function NodeDetailPage() {
           <TabsTrigger value="doctor" className="gap-1.5">
             <Stethoscope className="h-3.5 w-3.5" />
             <span>Node Doctor</span>
+          </TabsTrigger>
+          <TabsTrigger value="vps" className="gap-1.5">
+            <Power className="h-3.5 w-3.5" />
+            <span>VPS (VPSPay)</span>
           </TabsTrigger>
         </TabsList>
 
@@ -1528,6 +1535,14 @@ export function NodeDetailPage() {
               )}
             </CardContent>
           </Card>
+        </TabsContent>
+
+        <TabsContent value="vps" className="space-y-4">
+          <VpsPayServerPanel
+            node={node ?? fleetNode ?? null}
+            serverId={node?.vpspayServerId ?? fleetNode?.vpspayServerId}
+            isRu={isRu}
+          />
         </TabsContent>
       </Tabs>
 

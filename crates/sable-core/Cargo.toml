@@ -1,0 +1,33 @@
+[package]
+name = "sable-core"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "Sable Core — ShortFlow & anti-TSPU encrypted proxy core for direct connection to DPI-throttled VPS nodes"
+
+[[bin]]
+name = "sable-client"
+path = "src/bin/sable_client.rs"
+
+[dependencies]
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+anyhow.workspace = true
+tracing.workspace = true
+tracing-subscriber.workspace = true
+clap.workspace = true
+url.workspace = true
+base64.workspace = true
+rand.workspace = true
+sha2.workspace = true
+hmac.workspace = true
+chacha20poly1305.workspace = true
+x25519-dalek.workspace = true
+dashmap.workspace = true
+subtle.workspace = true
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"

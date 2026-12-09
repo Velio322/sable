@@ -221,6 +221,57 @@ fn ensure_ss2022_server_ipsk(protocol: Protocol, settings: &mut Value) {
     }
 }
 
+fn ensure_sable_keys_and_defaults(protocol: Protocol, settings: &mut Value) {
+    if protocol != Protocol::Sable {
+        return;
+    }
+    let Some(obj) = settings.as_object_mut() else {
+        return;
+    };
+    let priv_key = obj
+        .get("privateKey")
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(ToString::to_string);
+    match priv_key {
+        None => {
+            let (sk, pk) = sable_core::crypto::generate_keypair();
+            obj.insert("privateKey".into(), Value::String(sk));
+            obj.insert("publicKey".into(), Value::String(pk));
+        }
+        Some(sk) => {
+            let has_pub = obj
+                .get("publicKey")
+                .and_then(Value::as_str)
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_pub {
+                if let Ok(pk) = sable_core::crypto::public_from_private(&sk) {
+                    obj.insert("publicKey".into(), Value::String(pk));
+                }
+            }
+        }
+    }
+    if obj.get("mode").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+        obj.insert("mode".into(), json!("short-tcp"));
+    }
+    if obj.get("maxCarrierBytes").is_none() {
+        obj.insert("maxCarrierBytes".into(), json!(10_500));
+    }
+    if obj.get("obfs").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+        obj.insert("obfs".into(), json!("tls-fake"));
+    }
+    if obj.get("decoySni").and_then(Value::as_str).map(str::trim).unwrap_or("").is_empty() {
+        obj.insert("decoySni".into(), json!("www.google.com"));
+    }
+    if obj.get("splitBytes").is_none() {
+        obj.insert("splitBytes".into(), json!(4));
+    }
+    if obj.get("serverMss").is_none() {
+        obj.insert("serverMss".into(), json!(128));
+    }
+}
+
 fn validate_inbound_config(
     protocol: Protocol,
     tag: &str,
@@ -615,6 +666,7 @@ async fn create(
     valid_id(&body.node_id)?;
     let mut settings = body.settings;
     ensure_ss2022_server_ipsk(body.protocol, &mut settings);
+    ensure_sable_keys_and_defaults(body.protocol, &mut settings);
     let stream = body.stream.unwrap_or_else(|| json!({}));
     let routing = body.routing.unwrap_or_else(|| json!({}));
     let listen = body.listen.unwrap_or_else(|| "0.0.0.0".into());
@@ -739,6 +791,7 @@ async fn update(
     let listen = body.listen.unwrap_or(ex.listen);
     let mut settings = body.settings.unwrap_or(ex.settings);
     ensure_ss2022_server_ipsk(protocol, &mut settings);
+    ensure_sable_keys_and_defaults(protocol, &mut settings);
     let stream = body.stream.unwrap_or(ex.stream);
     let routing = body.routing.unwrap_or(ex.routing);
     let sniffing = body.sniffing.unwrap_or(ex.sniffing);
@@ -973,6 +1026,7 @@ async fn update_port_share(
     let path = body.path.unwrap_or(ex.path);
     let mut settings = body.settings.unwrap_or(ex.settings);
     ensure_ss2022_server_ipsk(protocol, &mut settings);
+    ensure_sable_keys_and_defaults(protocol, &mut settings);
     let stream = body.stream.unwrap_or(ex.stream);
     let enable = body.enable.unwrap_or(ex.enable);
 
@@ -1212,7 +1266,7 @@ fn build_inbound_probe_plan(
         .to_ascii_lowercase();
     let want_tls = matches!(
         proto.as_str(),
-        "TGWEB" | "NAIVEPROXY" | "TROJAN" | "ANYTLS" | "SHADOWTLS"
+        "TGWEB" | "NAIVEPROXY" | "TROJAN" | "ANYTLS" | "SHADOWTLS" | "SABLE"
     ) || matches!(security.as_str(), "reality" | "tls");
 
     if proto == "TGWEB" {

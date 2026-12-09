@@ -1,5 +1,6 @@
 pub mod mieru;
 pub mod naive;
+pub mod sable;
 pub mod singbox;
 pub mod tgweb;
 pub mod xray;

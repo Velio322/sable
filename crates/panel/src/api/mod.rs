@@ -47,6 +47,7 @@ pub mod tg_oauth;
 pub mod tma;
 pub mod twofa;
 pub mod users;
+pub mod vpspay;
 pub mod webhooks;
 pub mod ws;
 
@@ -127,6 +128,7 @@ pub fn router(state: AppState) -> Router {
         .nest("/inspector", srh::router())
         .nest("/infra-billing", infra_billing::router())
         .nest("/cores", nodes::cores_router())
+        .nest("/vpspay", vpspay::router())
         .nest("/srr", templates::srr_router());
 
     let mut app = Router::new()

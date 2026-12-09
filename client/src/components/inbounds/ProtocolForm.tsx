@@ -9,7 +9,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Badge } from '@/components/ui/badge';
 import { Checkbox } from '@/components/ui/checkbox';
 import { getApiErrorMessage, inboundsApi } from '@/lib/api';
-import { generateSs2022Key, parsePortRange } from '@/lib/core-utils';
+import { generateRealityKeypair, generateSs2022Key, parsePortRange } from '@/lib/core-utils';
 import { toast } from '@/hooks/use-toast';
 import { useUiStore } from '@/lib/store';
 import { SockoptSection, XhttpAdvancedSection } from '@/components/inbounds/XhttpAdvancedSection';
@@ -676,6 +676,111 @@ export function ProtocolForm({ form, onChange }: ProtocolFormProps) {
               <Input
                 value={form.tgwebFallbackRoot}
                 onChange={(e) => onChange({ tgwebFallbackRoot: e.target.value })}
+              />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {form.protocol === 'SABLE' && (
+        <div className="space-y-3">
+          <p className="text-xs text-muted-foreground">
+            {isRu
+              ? 'Встроенное ядро Sable Core для обхода 16KB-блокировок и stateful TCP DPI без релейной ноды. Клиенты подключаются по ссылке sable:// через sable-client.'
+              : 'Built-in Sable Core for bypassing 16KB caps and stateful TCP DPI without a relay node. Clients connect using sable:// links via sable-client.'}
+          </p>
+          <div className="grid gap-2 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'Режим транспорта' : 'Transport Mode'}</Label>
+              <Select
+                value={form.sableMode}
+                onValueChange={(v) => onChange({ sableMode: v as InboundFormState['sableMode'] })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="short-tcp">short-tcp (Anti-16KB ShortFlow)</SelectItem>
+                  <SelectItem value="tcp">tcp (Single carrier + auto-recovery)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'Макс. байт на носитель' : 'Max Carrier Bytes'}</Label>
+              <Input
+                placeholder="10500"
+                value={form.sableMaxCarrierBytes}
+                onChange={(e) => onChange({ sableMaxCarrierBytes: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'Обфускация' : 'Obfuscation'}</Label>
+              <Select
+                value={form.sableObfs}
+                onValueChange={(v) => onChange({ sableObfs: v as InboundFormState['sableObfs'] })}
+              >
+                <SelectTrigger>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="tls-fake">tls-fake (Fake TLS 1.3 + SNI)</SelectItem>
+                  <SelectItem value="random">random (Encrypted opaque)</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label>Decoy SNI</Label>
+              <Input
+                placeholder="www.google.com"
+                value={form.sableDecoySni}
+                onChange={(e) => onChange({ sableDecoySni: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'ClientHello Split (байт)' : 'Split Bytes'}</Label>
+              <Input
+                placeholder="4"
+                value={form.sableSplitBytes}
+                onChange={(e) => onChange({ sableSplitBytes: e.target.value })}
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'Серверный TCP MSS (0 = выкл)' : 'Server TCP MSS (0 = off)'}</Label>
+              <Input
+                placeholder="128"
+                value={form.sableServerMss}
+                onChange={(e) => onChange({ sableServerMss: e.target.value })}
+              />
+            </div>
+          </div>
+          <div className="space-y-1.5">
+            <div className="flex items-center justify-between">
+              <Label>X25519 Private / Public Keys</Label>
+              <Button
+                type="button"
+                size="sm"
+                variant="outline"
+                onClick={() => {
+                  const kp = generateRealityKeypair();
+                  onChange({ sablePrivateKey: kp.privateKey, sablePublicKey: kp.publicKey });
+                }}
+              >
+                <Sparkles className="mr-1 h-3 w-3" />
+                {isRu ? 'Сгенерировать ключи' : 'Generate Keypair'}
+              </Button>
+            </div>
+            <div className="grid gap-2 sm:grid-cols-2">
+              <Input
+                placeholder="Private Key (auto if empty)"
+                value={form.sablePrivateKey}
+                onChange={(e) => onChange({ sablePrivateKey: e.target.value })}
+                className="font-mono text-xs"
+              />
+              <Input
+                placeholder="Public Key (auto if empty)"
+                value={form.sablePublicKey}
+                onChange={(e) => onChange({ sablePublicKey: e.target.value })}
+                className="font-mono text-xs"
               />
             </div>
           </div>

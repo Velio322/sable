@@ -12,7 +12,8 @@ export type Protocol =
   | 'TUIC'
   | 'ANYTLS'
   | 'SHADOWTLS'
-  | 'TGWEB';
+  | 'TGWEB'
+  | 'SABLE';
 
 export type TrafficResetStrategy =
   | 'NO_RESET'
@@ -307,6 +308,7 @@ export interface NodeItem {
   active: boolean;
   mtlsEnabled?: boolean;
   mtlsFingerprint?: string | null;
+  vpspayServerId?: string | null;
   inbounds?: Array<{ id: string; protocol: Protocol; tag: string; enable: boolean; port: number }>;
   nodeMetrics?: NodeMetric[];
   _count?: { inbounds?: number };
@@ -648,10 +650,14 @@ export interface NodeMonitoringMetrics {
   singboxRunning?: boolean;
   naiveRunning?: boolean;
   mieruRunning?: boolean;
+  telemtRunning?: boolean;
+  sableRunning?: boolean;
   xrayPid?: number | null;
   singboxPid?: number | null;
   naivePid?: number | null;
   mieruPid?: number | null;
+  telemtPid?: number | null;
+  sablePid?: number | null;
   cores?: {
     arch?: string;
     xray?: { running?: boolean; version?: string | null };
@@ -659,6 +665,7 @@ export interface NodeMonitoringMetrics {
     naive?: { running?: boolean; version?: string | null };
     mieru?: { running?: boolean; version?: string | null };
     telemt?: { running?: boolean; version?: string | null };
+    sable?: { running?: boolean; version?: string | null };
     problems?: string[];
     restarts?: Record<string, number>;
     reload?: {
@@ -911,4 +918,32 @@ export interface NodeDoctorReport {
   grade: 'A' | 'B' | 'C' | 'D' | 'F';
   checks: NodeDoctorCheck[];
   checkedAt: string;
+}
+
+export interface VpsPayConfig {
+  configured: boolean;
+  keyPrefix?: string | null;
+  baseUrl: string;
+  lastCheckedAt?: string | null;
+  check?: Record<string, unknown> | null;
+}
+
+export interface VpsPayKeeperLink {
+  serverId: string;
+  ips: string[];
+  linkedNodeId?: string | null;
+  linkedNodeName?: string | null;
+  suggestedNodeId?: string | null;
+  suggestedNodeName?: string | null;
+}
+
+export interface VpsPayServerItem {
+  _keeper?: VpsPayKeeperLink;
+  [key: string]: unknown;
+}
+
+export interface VpsPayConnectionResponse {
+  decryptedPassword?: string | null;
+  decryptError?: string | null;
+  [key: string]: unknown;
 }

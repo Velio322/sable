@@ -225,6 +225,15 @@ export function createDefaultInboundForm(nodeId = ''): InboundFormState {
     tgwebSecretMode: 'dd',
     tgwebFallbackRoot: '/var/www/html',
 
+    sableMode: 'short-tcp',
+    sableMaxCarrierBytes: '10500',
+    sableObfs: 'tls-fake',
+    sableDecoySni: 'www.google.com',
+    sableSplitBytes: '4',
+    sableServerMss: '128',
+    sablePrivateKey: keys.privateKey,
+    sablePublicKey: keys.publicKey,
+
     anytlsPaddingScheme: '',
     anytlsIdleCheckInterval: '30s',
     anytlsIdleTimeout: '30s',
@@ -562,6 +571,15 @@ export function inboundToForm(inbound: Inbound): InboundFormState {
     tgwebSecretMode: asStr(settings.secretMode, 'dd') === 'plain' ? 'plain' : 'dd',
     tgwebFallbackRoot: asStr(settings.fallbackRoot, '/var/www/html'),
 
+    sableMode: asStr(settings.mode, 'short-tcp') === 'tcp' ? 'tcp' : 'short-tcp',
+    sableMaxCarrierBytes: asNumStr(settings.maxCarrierBytes) || '10500',
+    sableObfs: asStr(settings.obfs, 'tls-fake') === 'random' ? 'random' : 'tls-fake',
+    sableDecoySni: asStr(settings.decoySni ?? settings.sni, 'www.google.com'),
+    sableSplitBytes: asNumStr(settings.splitBytes) || '4',
+    sableServerMss: asNumStr(settings.serverMss) || '128',
+    sablePrivateKey: asStr(settings.privateKey),
+    sablePublicKey: asStr(settings.publicKey),
+
     anytlsPaddingScheme: Array.isArray(settings.paddingScheme)
       ? settings.paddingScheme.map(String).join('\n')
       : asStr(settings.paddingScheme),
@@ -770,6 +788,25 @@ export function formToPayload(form: InboundFormState): Record<string, unknown> {
     settings.carrier = form.tgwebCarrier;
     settings.secretMode = form.tgwebSecretMode;
     if (form.tgwebFallbackRoot.trim()) settings.fallbackRoot = form.tgwebFallbackRoot.trim();
+  } else if (form.protocol === 'SABLE') {
+    settings.mode = form.sableMode;
+    const maxBytes = parsePositiveNum(form.sableMaxCarrierBytes);
+    settings.maxCarrierBytes = maxBytes !== undefined ? maxBytes : 10500;
+    settings.obfs = form.sableObfs;
+    settings.decoySni = form.sableDecoySni.trim() || 'www.google.com';
+    const splitBytes = parsePositiveNum(form.sableSplitBytes);
+    settings.splitBytes = splitBytes !== undefined ? splitBytes : 4;
+    const serverMss = parsePositiveNum(form.sableServerMss);
+    settings.serverMss = serverMss !== undefined ? serverMss : 128;
+    if (form.sablePrivateKey.trim()) settings.privateKey = form.sablePrivateKey.trim();
+    if (form.sablePublicKey.trim()) {
+      settings.publicKey = form.sablePublicKey.trim();
+    } else if (form.sablePrivateKey.trim()) {
+      const privBytes = fromBase64Url(form.sablePrivateKey.trim());
+      if (privBytes.length === 32) {
+        settings.publicKey = toBase64Url(x25519PublicFromPrivate(privBytes));
+      }
+    }
   } else if (form.protocol === 'ANYTLS') {
     if (form.password.trim()) settings.password = form.password.trim();
     if (form.sni.trim()) settings.sni = form.sni.trim();

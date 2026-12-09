@@ -163,7 +163,7 @@ export function MonitoringPage() {
       : activeNode?.memUsage ?? null;
 
   const coreEngineCards = useMemo(() => {
-    type CoreKey = 'xray' | 'singbox' | 'naive' | 'mieru' | 'telemt';
+    type CoreKey = 'xray' | 'singbox' | 'naive' | 'mieru' | 'telemt' | 'sable';
     const resolveRunning = (key: CoreKey): boolean => {
       if (!m) return false;
       const boolField = m[`${key}Running` as keyof typeof m];
@@ -183,6 +183,7 @@ export function MonitoringPage() {
       if (key === 'singbox') return activeNode.singboxVersion ?? null;
       if (key === 'naive') return activeNode.naiveVersion ?? null;
       if (key === 'mieru') return activeNode.mieruVersion ?? null;
+      if (key === 'sable') return 'builtin';
       return activeNode.telemtVersion ?? null;
     };
 
@@ -221,6 +222,13 @@ export function MonitoringPage() {
         running: resolveRunning('telemt'),
         pid: null,
         version: resolveVersion('telemt'),
+      },
+      {
+        key: 'sable' as const,
+        label: 'Sable Core',
+        running: resolveRunning('sable'),
+        pid: null,
+        version: resolveVersion('sable') ?? 'builtin',
       },
     ];
   }, [m, activeNode]);

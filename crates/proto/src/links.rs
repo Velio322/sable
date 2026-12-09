@@ -214,6 +214,19 @@ pub struct SubEntry {
     /// Telegram WEB proxy: optional URL base path (`telegram/web`), without slashes at the ends.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tgweb_base_path: Option<String>,
+    /// Sable Core (`sable://`) settings
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_public_key: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_mode: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_max_carrier_bytes: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_obfs: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_sni: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub sable_split: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub port_range: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -325,6 +338,12 @@ impl Default for SubEntry {
             mieru_handshake_mode: None,
             tgweb_secret_mode: None,
             tgweb_base_path: None,
+            sable_public_key: None,
+            sable_mode: None,
+            sable_max_carrier_bytes: None,
+            sable_obfs: None,
+            sable_sni: None,
+            sable_split: None,
             port_range: None,
             ech_config: None,
             vless_enc: None,
@@ -1155,6 +1174,21 @@ pub fn build_entry(
                 e.security = Some("tls".into());
             }
         }
+        Protocol::Sable => {
+            e.password = if !ctx.secret.is_empty() {
+                ctx.secret.clone()
+            } else {
+                jstr(settings, &["secret", "password"]).unwrap_or_default()
+            };
+            e.sable_public_key = jstr(settings, &["publicKey", "pk", "pbk"]);
+            e.sable_mode = jstr(settings, &["mode"]).or_else(|| Some("short-tcp".into()));
+            e.sable_max_carrier_bytes = ju32(settings, &["maxCarrierBytes"]).or(Some(10_500));
+            e.sable_obfs = jstr(settings, &["obfs"]).or_else(|| Some("tls-fake".into()));
+            e.sable_sni = jstr(settings, &["decoySni", "sni"])
+                .or_else(|| e.sni.clone())
+                .or_else(|| Some("www.google.com".into()));
+            e.sable_split = ju32(settings, &["splitBytes"]).or(Some(4));
+        }
         Protocol::Anytls => {
             e.password = if !ctx.secret.is_empty() {
                 ctx.secret.clone()
@@ -1244,7 +1278,7 @@ pub fn build_port_share_entry(
 ) -> Result<Option<SubEntry>, SubError> {
     if matches!(
         ps.protocol,
-        Protocol::Tuic | Protocol::Mieru | Protocol::Hysteria2 | Protocol::Tgweb
+        Protocol::Tuic | Protocol::Mieru | Protocol::Hysteria2 | Protocol::Tgweb | Protocol::Sable
     ) {
         return Ok(None);
     }
@@ -1502,6 +1536,7 @@ pub fn build_uri(entry: &SubEntry) -> Result<String, SubError> {
         Protocol::Anytls => Ok(anytls_uri(entry)),
         Protocol::Shadowtls => Ok(shadowtls_uri(entry)),
         Protocol::Tgweb => tgweb_link(entry),
+        Protocol::Sable => sable_link(entry),
     }
 }
 
@@ -1518,7 +1553,7 @@ pub fn display_link(entry: &SubEntry) -> Result<String, SubError> {
 /// and `/sub/:token` subscription payloads.
 pub fn share_link(entry: &SubEntry) -> Result<String, SubError> {
     match entry.protocol {
-        Protocol::Naiveproxy | Protocol::Mieru | Protocol::Tgweb => display_link(entry),
+        Protocol::Naiveproxy | Protocol::Mieru | Protocol::Tgweb | Protocol::Sable => display_link(entry),
         _ if !entry.raw.is_empty() => Ok(entry.raw.clone()),
         _ => build_uri(entry),
     }
@@ -2047,6 +2082,59 @@ pub fn tgweb_link(e: &SubEntry) -> Result<String, SubError> {
     ))
 }
 
+/// Builds a `sable://` connection URI for the built-in Sable Core (`sable-client`) protocol.
+pub fn sable_link(e: &SubEntry) -> Result<String, SubError> {
+    let pk = e
+        .sable_public_key
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| SubError::Invalid("Sable Core inbound is missing settings.publicKey".into()))?;
+    if e.password.trim().is_empty() {
+        return Err(SubError::Invalid("Sable Core link requires a per-user secret".into()));
+    }
+    let params = vec![
+        ("pk", pk.to_string()),
+        (
+            "mode",
+            e.sable_mode
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("short-tcp")
+                .to_string(),
+        ),
+        (
+            "max_bytes",
+            e.sable_max_carrier_bytes.unwrap_or(10_500).to_string(),
+        ),
+        (
+            "obfs",
+            e.sable_obfs
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("tls-fake")
+                .to_string(),
+        ),
+        (
+            "sni",
+            e.sable_sni
+                .as_deref()
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("www.google.com")
+                .to_string(),
+        ),
+        ("split", e.sable_split.unwrap_or(4).to_string()),
+    ];
+    let q = form_urlencode(&params);
+    let host = bracket_host(&e.host);
+    let user = encode_uri_component(&e.password);
+    let frag = encode_uri_component(&e.tag);
+    Ok(format!("sable://{user}@{host}:{}/?{q}#{frag}", e.port))
+}
+
 /// Builds a native Mieru client configuration JSON document, validating `portRange`.
 pub fn mieru_config(e: &SubEntry) -> Result<Value, SubError> {
     let transport = e
@@ -2424,8 +2512,8 @@ mod tgweb_tests {
         assert!(hy2_link.starts_with("hy2://pw@example.com:443?"));
         assert!(hy2_link.contains("mport=20000-20010"));
 
-        // build_port_share_entry skips Hysteria2 and Tgweb
-        for proto in [Protocol::Hysteria2, Protocol::Tgweb] {
+        // build_port_share_entry skips Hysteria2, Tgweb, and Sable
+        for proto in [Protocol::Hysteria2, Protocol::Tgweb, Protocol::Sable] {
             let ps = PortShareInput {
                 protocol: proto,
                 tag: "ps",
@@ -2438,5 +2526,26 @@ mod tgweb_tests {
                 .unwrap()
                 .is_none());
         }
+
+        let sable_entry = SubEntry {
+            protocol: Protocol::Sable,
+            tag: "Hetzner-Direct".into(),
+            host: "203.0.113.10".into(),
+            port: 443,
+            password: "client-secret".into(),
+            sable_public_key: Some("pk123".into()),
+            sable_mode: Some("short-tcp".into()),
+            sable_max_carrier_bytes: Some(10_500),
+            sable_obfs: Some("tls-fake".into()),
+            sable_sni: Some("www.google.com".into()),
+            sable_split: Some(4),
+            ..Default::default()
+        };
+        let sl = sable_link(&sable_entry).unwrap();
+        assert!(sl.starts_with("sable://client-secret@203.0.113.10:443/?"));
+        assert!(sl.contains("pk=pk123"));
+        assert!(sl.contains("mode=short-tcp"));
+        assert!(sl.contains("max_bytes=10500"));
+        assert!(sl.contains("#Hetzner-Direct"));
     }
 }

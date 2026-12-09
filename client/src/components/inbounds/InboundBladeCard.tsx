@@ -15,6 +15,7 @@ import {
   Lock,
   MoreHorizontal,
   Power,
+  Radio,
   Send,
   Server,
   Shield,
@@ -74,6 +75,7 @@ const PROTOCOL_ICONS: Record<ProtocolIconKey, LucideIcon> = {
   anytls: ShieldCheck,
   shadowtls: EyeOff,
   tgweb: Send,
+  sable: Radio,
 };
 
 function specToneClass(tone: SpecTone | undefined, accentTextClass: string): string {

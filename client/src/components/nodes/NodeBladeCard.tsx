@@ -9,6 +9,7 @@ import {
   Edit,
   HardDrive,
   MoreHorizontal,
+  Power,
   RefreshCw,
   Server,
   Signal,
@@ -44,7 +45,9 @@ interface NodeBladeCardProps {
   onEdit: (node: NodeItem) => void;
   onOpenInstall: (node: NodeItem) => void;
   onOpenLogs?: (node: NodeItem) => void;
+  onOpenVps?: (node: NodeItem) => void;
   onRuCheck?: (nodeId: string) => void;
+  vpspayConfigured?: boolean;
 }
 
 function statusTheme(status: NodeStatus) {
@@ -92,7 +95,9 @@ export function NodeBladeCard({
   onEdit,
   onOpenInstall,
   onOpenLogs,
+  onOpenVps,
   onRuCheck,
+  vpspayConfigured,
 }: Omit<NodeBladeCardProps, 'language'>) {
   const [copiedHost, copyHost] = useCopyFeedback(1400);
 
@@ -199,6 +204,12 @@ export function NodeBladeCard({
                   <span>{isRu ? 'Поток логов' : 'Live Logs'}</span>
                 </DropdownMenuItem>
               )}
+              {onOpenVps && (vpspayConfigured || node.vpspayServerId) && (
+                <DropdownMenuItem onClick={() => onOpenVps(node)}>
+                  <Power className="h-3.5 w-3.5 text-emerald-400" />
+                  <span>{isRu ? 'Управление VPS (VPSPay)' : 'VPS Control (VPSPay)'}</span>
+                </DropdownMenuItem>
+              )}
               <DropdownMenuItem onClick={() => onEdit(node)}>
                 <Edit className="h-3.5 w-3.5" />
                 <span>{isRu ? 'Изменить параметры' : 'Edit Node'}</span>
@@ -295,6 +306,18 @@ export function NodeBladeCard({
             <Clock className="h-3 w-3 shrink-0" />
             {formatUptime(rawUptime, isRu)}
           </span>
+        )}
+
+        {node.vpspayServerId && onOpenVps && (
+          <button
+            type="button"
+            onClick={() => onOpenVps(node)}
+            className="inline-flex items-center gap-1 rounded border border-emerald-500/35 bg-emerald-500/10 px-1.5 py-0.5 font-mono text-[11px] font-medium text-emerald-500 transition-colors hover:bg-emerald-500/20"
+            title={isRu ? `Управление VPS (${node.vpspayServerId})` : `VPS Control (${node.vpspayServerId})`}
+          >
+            <Power className="h-3 w-3 shrink-0" />
+            <span>VPS</span>
+          </button>
         )}
 
         <span className="flex-1" />

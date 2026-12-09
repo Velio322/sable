@@ -57,6 +57,27 @@ describe('protocolCardMeta', () => {
     expect(meta.icon).toBe('naiveproxy');
     expect(meta.searchText).toContain('cdn.example.com');
   });
+
+  it('extracts Sable Core card metadata and anti-16KB flags', () => {
+    const inbound: Inbound = {
+      id: 'ib-sable',
+      nodeId: 'node-hz',
+      protocol: 'SABLE',
+      tag: 'sable-hetzner',
+      port: 8443,
+      listen: '0.0.0.0',
+      settings: { mode: 'short-tcp', maxCarrierBytes: 10500, obfs: 'tls-fake', decoySni: 'www.google.com' },
+      stream: {},
+      sniffing: false,
+      enable: true,
+    };
+
+    const meta = extractProtocolCardMeta(inbound, true);
+    expect(meta.protocol).toBe('SABLE');
+    expect(meta.icon).toBe('sable');
+    expect(meta.coreLabel).toBe('Sable Core');
+    expect(meta.flags.some((f) => f.label === 'Anti-16KB')).toBe(true);
+  });
 });
 
 describe('protocolModalConfig', () => {

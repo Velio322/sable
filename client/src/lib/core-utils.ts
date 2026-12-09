@@ -18,6 +18,7 @@ export const PROTOCOLS: readonly Protocol[] = [
   'ANYTLS',
   'SHADOWTLS',
   'TGWEB',
+  'SABLE',
 ] as const;
 
 export const PROTOCOL_LABELS: Record<Protocol, string> = {
@@ -32,6 +33,7 @@ export const PROTOCOL_LABELS: Record<Protocol, string> = {
   ANYTLS: 'AnyTLS',
   SHADOWTLS: 'ShadowTLS',
   TGWEB: 'Telegram WEB',
+  SABLE: 'Sable Core',
 };
 
 export const PROTOCOL_COLORS: Record<Protocol, string> = {
@@ -46,9 +48,10 @@ export const PROTOCOL_COLORS: Record<Protocol, string> = {
   SHADOWSOCKS: 'border-violet-500/25 bg-violet-500/[0.08] text-violet-700 dark:text-violet-300',
   MIERU: 'border-violet-500/25 bg-violet-500/[0.08] text-violet-700 dark:text-violet-300',
   TGWEB: 'border-violet-500/25 bg-violet-500/[0.08] text-violet-700 dark:text-violet-300',
+  SABLE: 'border-teal-500/30 bg-teal-500/[0.10] text-teal-700 dark:text-teal-300',
 };
 
-export type ProxyCore = 'xray' | 'singbox' | 'naive' | 'mieru' | 'telemt';
+export type ProxyCore = 'xray' | 'singbox' | 'naive' | 'mieru' | 'telemt' | 'sable-core';
 
 export function getCoreForProtocol(protocol: Protocol): ProxyCore {
   switch (protocol) {
@@ -68,6 +71,8 @@ export function getCoreForProtocol(protocol: Protocol): ProxyCore {
       return 'mieru';
     case 'TGWEB':
       return 'telemt';
+    case 'SABLE':
+      return 'sable-core';
   }
 }
 

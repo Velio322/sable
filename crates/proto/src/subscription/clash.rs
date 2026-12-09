@@ -500,7 +500,7 @@ fn clash_proxy(e: &SubEntry, uname: &str) -> Result<Option<Value>, SubError> {
             clash_apply_tls_extras(&mut p, e);
             Ok(Some(Value::Object(p)))
         }
-        Protocol::Shadowtls | Protocol::Tgweb => Ok(None),
+        Protocol::Shadowtls | Protocol::Tgweb | Protocol::Sable => Ok(None),
     }
 }
 

@@ -2,7 +2,7 @@ use crate::config::{AgentConfig, AGENT_VERSION};
 use crate::cores::xray_grpc::{
     diff_configs, ConfigDiff, TonicXrayClient, UserOp, XrayHandlerClient,
 };
-use crate::cores::{mieru, naive, singbox, tgweb, validate_inbound, write_atomic_0600, xray};
+use crate::cores::{mieru, naive, sable, singbox, tgweb, validate_inbound, write_atomic_0600, xray};
 use crate::port_share::{remap_inbounds, remap_inbounds_with_relays, PortShareRuntime};
 use crate::telemetry::TelemetryCollector;
 use crate::traffic::{
@@ -112,6 +112,8 @@ pub struct ProcessManager {
     naive_procs: HashMap<String, ManagedChild>,
     mieru_procs: HashMap<String, ManagedChild>,
     tgweb_procs: HashMap<String, ManagedChild>,
+    sable_procs: HashMap<String, ManagedChild>,
+    sable_metrics_ports: HashMap<String, u16>,
 
     port_share: PortShareRuntime,
     telemetry: TelemetryCollector,
@@ -166,6 +168,8 @@ impl ProcessManager {
             naive_procs: HashMap::new(),
             mieru_procs: HashMap::new(),
             tgweb_procs: HashMap::new(),
+            sable_procs: HashMap::new(),
+            sable_metrics_ports: HashMap::new(),
             port_share: PortShareRuntime::new(),
             telemetry: TelemetryCollector::new(),
             singbox_tracker: SingboxConnectionTracker::new(),
@@ -243,6 +247,7 @@ impl ProcessManager {
             "naive" => self.naive_running(),
             "mieru" => self.mieru_running(),
             "telemt" => self.tgweb_running(),
+            "sable" => self.sable_running(),
             _ => false,
         }
     }
@@ -258,6 +263,7 @@ impl ProcessManager {
                 "naive" => i.protocol == Protocol::Naiveproxy,
                 "mieru" => i.protocol == Protocol::Mieru,
                 "telemt" => i.protocol == Protocol::Tgweb,
+                "sable" => i.protocol == Protocol::Sable,
                 _ => false,
             };
             let in_share = i.port_shares.iter().filter(|s| s.enable).any(|s| {
@@ -267,6 +273,7 @@ impl ProcessManager {
                     "naive" => s.protocol == Protocol::Naiveproxy,
                     "mieru" => s.protocol == Protocol::Mieru,
                     "telemt" => s.protocol == Protocol::Tgweb,
+                    "sable" => s.protocol == Protocol::Sable,
                     _ => false,
                 }
             });
@@ -453,6 +460,20 @@ impl ProcessManager {
             tokio::fs::write(&tmp, cfg.as_bytes())
                 .await
                 .map_err(|e| format!("Failed to write temp tgweb config: {e}"))?;
+        }
+
+        for (idx, ib) in remapped
+            .inbounds
+            .iter()
+            .filter(|i| i.enable && i.protocol == Protocol::Sable)
+            .enumerate()
+        {
+            let mport = sable::SABLE_METRICS_BASE_PORT.saturating_add(idx as u16);
+            let cfg = sable::generate_config(ib, mport)?;
+            let tmp = sable::sable_config_path(tmp_dir_path, &ib.id)?;
+            tokio::fs::write(&tmp, cfg.as_bytes())
+                .await
+                .map_err(|e| format!("Failed to write temp sable config: {e}"))?;
         }
 
         Ok(())
@@ -1040,6 +1061,57 @@ impl ProcessManager {
             }
         }
 
+        // --- Built-in Sable Core (`Protocol::Sable`): one process per inbound
+        prune_dead_children(&mut self.sable_procs);
+        let sable_inbounds: Vec<&InboundConfig> = remapped
+            .inbounds
+            .iter()
+            .filter(|i| i.enable && i.protocol == Protocol::Sable)
+            .collect();
+        let stale_sable: Vec<String> = self
+            .sable_procs
+            .keys()
+            .filter(|id| !sable_inbounds.iter().any(|i| &i.id == *id))
+            .cloned()
+            .collect();
+        for id in stale_sable {
+            self.sable_metrics_ports.remove(&id);
+            if let Some(mut mc) = self.sable_procs.remove(&id) {
+                terminate_child(&mut mc.child).await;
+            }
+        }
+        let self_bin = std::env::current_exe()
+            .unwrap_or_else(|_| std::path::PathBuf::from("/usr/local/bin/mypanel3"));
+        for (idx, ib) in sable_inbounds.into_iter().enumerate() {
+            let mport = sable::SABLE_METRICS_BASE_PORT.saturating_add(idx as u16);
+            self.sable_metrics_ports.insert(ib.id.clone(), mport);
+            if unchanged(&format!("sable:{}", ib.id)) && self.sable_procs.contains_key(&ib.id) {
+                continue;
+            }
+            if let Some(mut mc) = self.sable_procs.remove(&ib.id) {
+                terminate_child(&mut mc.child).await;
+            }
+            let cfg = sable::generate_config(ib, mport)?;
+            let path = sable::sable_config_path(&self.config.config_dir, &ib.id)?;
+            write_atomic_0600(&path, cfg.as_bytes()).await?;
+            let child = self
+                .spawn_core(
+                    "sable",
+                    &self_bin,
+                    &["sable-server", "--config", &path.to_string_lossy()],
+                    Vec::new(),
+                )
+                .await?;
+            self.sable_procs.insert(ib.id.clone(), child);
+            self.record_core_restart("sable", count_restarts, &mut restarted_cores);
+            if !wait_listening(&probe_host(&ib.listen), ib.port, Duration::from_secs(8)).await {
+                problems.push(format!(
+                    "sable inbound '{}' is not listening on port {} after start",
+                    ib.tag, ib.port
+                ));
+            }
+        }
+
         if !unchanged("portshare") {
             if let Err(err) = self.port_share.apply(&remapped.groups).await {
                 self.logs
@@ -1157,6 +1229,13 @@ impl ProcessManager {
             .any(|i| !self.tgweb_procs.contains_key(&i.id));
         if tgweb_missing && binary_exists(&self.config.telemt_bin).await {
             dead.push("telemt".to_string());
+        }
+        prune_dead_children(&mut self.sable_procs);
+        let sable_missing = enabled()
+            .filter(|i| i.protocol == Protocol::Sable)
+            .any(|i| !self.sable_procs.contains_key(&i.id));
+        if sable_missing {
+            dead.push("sable".to_string());
         }
         dead
     }
@@ -1277,6 +1356,10 @@ impl ProcessManager {
             terminate_child(&mut mc.child).await;
         }
         for (_, mut mc) in self.tgweb_procs.drain() {
+            terminate_child(&mut mc.child).await;
+        }
+        self.sable_metrics_ports.clear();
+        for (_, mut mc) in self.sable_procs.drain() {
             terminate_child(&mut mc.child).await;
         }
     }
@@ -1445,12 +1528,18 @@ impl ProcessManager {
         !self.mieru_procs.is_empty()
     }
 
+    pub fn sable_running(&mut self) -> bool {
+        prune_dead_children(&mut self.sable_procs);
+        !self.sable_procs.is_empty()
+    }
+
     pub fn any_core_running(&mut self) -> bool {
         self.xray_running()
             || self.singbox_running()
             || self.naive_running()
             || self.mieru_running()
             || self.tgweb_running()
+            || self.sable_running()
     }
 
     /// Polls sing-box `/connections` so short-lived connections (hysteria2, tuic, anytls) are
@@ -1495,6 +1584,7 @@ impl ProcessManager {
             "mieru" => ib.protocol == Protocol::Mieru,
             "telemt" => ib.protocol == Protocol::Tgweb,
             "naive" => ib.protocol == Protocol::Naiveproxy,
+            "sable" => ib.protocol == Protocol::Sable,
             _ => true,
         });
         if map.is_empty() {
@@ -1512,7 +1602,7 @@ impl ProcessManager {
     ) {
         let fallback = self.traffic_user_meta();
         let mut by_core = HashMap::new();
-        for core in ["xray", "singbox", "mieru", "telemt", "naive"] {
+        for core in ["xray", "singbox", "mieru", "telemt", "naive", "sable"] {
             by_core.insert(core, self.traffic_user_meta_for_core(core));
         }
         (fallback, by_core)
@@ -1589,6 +1679,13 @@ impl ProcessManager {
             }
         }
 
+        if self.sable_running() {
+            let map = self.collect_sable_traffic().await;
+            if !map.is_empty() {
+                out.push(("sable", map));
+            }
+        }
+
         let naive_map = self
             .naive_log_reader
             .poll(&self.config.naive_access_log_path())
@@ -1638,6 +1735,24 @@ impl ProcessManager {
             Ok(Ok(text)) => tgweb::parse_telemt_metrics(&text),
             _ => HashMap::new(),
         }
+    }
+
+    async fn collect_sable_traffic(&self) -> HashMap<String, TrafficCounter> {
+        let mut merged = HashMap::new();
+        for port in self.sable_metrics_ports.values().copied() {
+            let url = format!("http://127.0.0.1:{port}/metrics");
+            let resp =
+                tokio::time::timeout(Duration::from_secs(2), self.http_client.get(&url).send()).await;
+            let Ok(Ok(resp)) = resp else { continue };
+            if !resp.status().is_success() {
+                continue;
+            }
+            if let Ok(Ok(text)) = tokio::time::timeout(Duration::from_secs(2), resp.text()).await {
+                let m = sable::parse_sable_metrics(&text);
+                merge_into(&mut merged, &m);
+            }
+        }
+        merged
     }
 
     async fn collect_mieru_traffic(&self) -> HashMap<String, TrafficCounter> {
@@ -1902,6 +2017,7 @@ pub(crate) fn parse_xray_session_id(session_id: &str) -> Option<(String, Option<
         let naive_running = self.naive_running();
         let mieru_running = self.mieru_running();
         let tgweb_running = self.tgweb_running();
+        let sable_running = self.sable_running();
 
         let xray_pid = if xray_running {
             self.xray_proc.as_ref().and_then(|p| p.pid)
@@ -2004,6 +2120,11 @@ pub(crate) fn parse_xray_session_id(session_id: &str) -> Option<(String, Option<
                     "running": tgweb_running,
                     "installed": binary_exists(&self.config.telemt_bin).await,
                     "version": self.core_versions.get("telemt").cloned(),
+                },
+                "sable": {
+                    "running": sable_running,
+                    "installed": true,
+                    "version": "builtin",
                 },
             })),
             traffic: traffic_summary,
@@ -2189,6 +2310,9 @@ fn core_fingerprints(
             }
             Protocol::Tgweb => {
                 out.insert(format!("tgweb:{}", ib.id), fingerprint(ib));
+            }
+            Protocol::Sable => {
+                out.insert(format!("sable:{}", ib.id), fingerprint(ib));
             }
             _ => {}
         }

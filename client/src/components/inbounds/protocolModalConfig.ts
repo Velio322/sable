@@ -215,5 +215,22 @@ export function getProtocolModalConfig(
         listenLabel: defaultListenLabel,
         listenHint: '127.0.0.1',
       };
+
+    case 'SABLE':
+      return {
+        description: isRu
+          ? 'Встроенное ядро Sable Core: режим ShortFlow (ротация TCP-носителей до 16 КБ), сегментация TLS и серверный MSS-десинк для прямого подключения к заблокированным VPS.'
+          : 'Built-in Sable Core: ShortFlow TCP carrier rotation (<16KB bypass), TLS segment split, and server MSS clamping for direct access to DPI-blocked VPS nodes.',
+        tabs: [
+          { id: 'general', label: tGeneral },
+          { id: 'protocol', label: isRu ? 'Sable Anti-DPI' : 'Sable Anti-DPI' },
+          { id: 'raw', label: tRaw },
+        ],
+        securityMode: 'none',
+        showSniffing: false,
+        isXray: false,
+        portLabel: defaultPortLabel,
+        listenLabel: defaultListenLabel,
+      };
   }
 }

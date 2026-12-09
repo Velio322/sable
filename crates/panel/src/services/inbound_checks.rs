@@ -360,6 +360,40 @@ pub fn check_static(protocol: Protocol, port: i32, settings: &Value, stream: &Va
                 ));
             }
         }
+        Protocol::Sable => {
+            let mode = settings
+                .get("mode")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("short-tcp");
+            if !matches!(mode, "" | "short-tcp" | "tcp") {
+                return Err(AppError::validation("settings.mode", "Sable mode must be short-tcp or tcp"));
+            }
+            let obfs = settings
+                .get("obfs")
+                .and_then(Value::as_str)
+                .map(str::trim)
+                .unwrap_or("tls-fake");
+            if !matches!(obfs, "" | "tls-fake" | "random") {
+                return Err(AppError::validation("settings.obfs", "Sable obfs must be tls-fake or random"));
+            }
+            if let Some(mcb) = settings.get("maxCarrierBytes").and_then(Value::as_u64) {
+                if mcb != 0 && !(4096..=65_536).contains(&mcb) {
+                    return Err(AppError::validation(
+                        "settings.maxCarrierBytes",
+                        "maxCarrierBytes must be 0 or between 4096 and 65536",
+                    ));
+                }
+            }
+            if let Some(mss) = settings.get("serverMss").and_then(Value::as_u64) {
+                if mss != 0 && !(88..=1460).contains(&mss) {
+                    return Err(AppError::validation(
+                        "settings.serverMss",
+                        "serverMss must be 0 (disabled) or between 88 and 1460",
+                    ));
+                }
+            }
+        }
         _ => {}
     }
     Ok(())

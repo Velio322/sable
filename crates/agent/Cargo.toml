@@ -44,4 +44,5 @@ libc = "0.2"
 socket2 = { version = "0.6", features = ["all"] }
 
 [dev-dependencies]
+sable-core.workspace = true
 tower.workspace = true

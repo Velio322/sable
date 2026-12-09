@@ -11,6 +11,7 @@ import {
   Layers,
   MoreHorizontal,
   Plus,
+  Power,
   RefreshCw,
   Search,
   Server,
@@ -61,7 +62,8 @@ import { NodeBladeCard } from '@/components/nodes/NodeBladeCard';
 import { NodeLogViewer } from '@/components/nodes/NodeLogViewer';
 import { NodeInstallModal, type NodeInstallInitialData } from '@/components/nodes/NodeInstallModal';
 import { MeterBar, formatUptime, latencyBadgeClass } from '@/components/nodes/NodeTelemetryPrimitives';
-import { getApiErrorMessage, nodesApi, probesApi } from '@/lib/api';
+import { VpsPayServerPanel } from '@/components/nodes/VpsPayServerPanel';
+import { getApiErrorMessage, nodesApi, probesApi, vpspayApi } from '@/lib/api';
 import { PROTOCOL_COLORS, cn, formatBytes, generateNodeSecret } from '@/lib/core-utils';
 import { useTranslation } from '@/lib/i18n';
 import { useUiStore } from '@/lib/store';
@@ -99,6 +101,7 @@ export function NodesPage() {
   const [joinBusy, setJoinBusy] = useState(false);
   const [busyAction, setBusyAction] = useState<{ id: string; action: string } | null>(null);
   const [logsNode, setLogsNode] = useState<NodeItem | null>(null);
+  const [vpsNode, setVpsNode] = useState<NodeItem | null>(null);
 
   const [modalOpen, setModalOpen] = useState(false);
   const [editing, setEditing] = useState<NodeItem | null>(null);
@@ -118,6 +121,7 @@ export function NodesPage() {
   const [city, setCity] = useState('');
   const [isp, setIsp] = useState('');
   const [tags, setTags] = useState('');
+  const [vpspayServerIdInput, setVpspayServerIdInput] = useState('');
   const [active, setActive] = useState(true);
 
   const openCreate = () => {
@@ -131,6 +135,7 @@ export function NodesPage() {
     setCity('');
     setIsp('');
     setTags('');
+    setVpspayServerIdInput('');
     setActive(true);
     setModalOpen(true);
   };
@@ -163,6 +168,13 @@ export function NodesPage() {
     queryFn: () => probesApi.nodeHealth(),
     staleTime: 60_000,
   });
+
+  const vpspayConfigQuery = useQuery({
+    queryKey: ['vpspay-config'],
+    queryFn: () => vpspayApi.getConfig(),
+    staleTime: 60_000,
+  });
+  const vpspayConfigured = Boolean(vpspayConfigQuery.data?.configured);
 
   const nodeHealthMap = useMemo(() => {
     const map = new Map<string, { okCount: number; blockedCount: number; totalCount: number; verdict: string }>();
@@ -286,6 +298,7 @@ export function NodesPage() {
     setCity(n.city ?? '');
     setIsp(n.isp ?? '');
     setTags((n.tags ?? []).join(', '));
+    setVpspayServerIdInput(n.vpspayServerId ?? '');
     setActive(n.active);
     setModalOpen(true);
   };
@@ -315,6 +328,7 @@ export function NodesPage() {
           .split(',')
           .map((s) => s.trim())
           .filter(Boolean),
+        vpspayServerId: vpspayServerIdInput.trim() || null,
         active,
         ...(cleanSecret ? { secret: cleanSecret } : {}),
       };
@@ -724,6 +738,8 @@ export function NodesPage() {
               onEdit={openEdit}
               onOpenInstall={openInstallCmd}
               onOpenLogs={setLogsNode}
+              onOpenVps={setVpsNode}
+              vpspayConfigured={vpspayConfigured}
               onRuCheck={(nid) => ruCheckMut.mutate(nid)}
             />
           ))}
@@ -887,6 +903,12 @@ export function NodesPage() {
                                 <Terminal className="h-3.5 w-3.5" />
                                 <span>{isRu ? 'Поток логов' : 'Live Logs'}</span>
                               </DropdownMenuItem>
+                              {(vpspayConfigured || n.vpspayServerId) && (
+                                <DropdownMenuItem onClick={() => setVpsNode(n)}>
+                                  <Power className="h-3.5 w-3.5 text-emerald-400" />
+                                  <span>{isRu ? 'Управление VPS (VPSPay)' : 'VPS Control (VPSPay)'}</span>
+                                </DropdownMenuItem>
+                              )}
                               <DropdownMenuItem onClick={() => openInstallCmd(n)}>
                                 <Server className="h-3.5 w-3.5" />
                                 <span>{t('nodes.installCmd')}</span>
@@ -1013,6 +1035,15 @@ export function NodesPage() {
               <Label>{isRu ? 'Теги (через запятую)' : 'Tags (comma-separated)'}</Label>
               <Input value={tags} onChange={(e) => setTags(e.target.value)} placeholder="eu, reality" />
             </div>
+            <div className="space-y-1.5">
+              <Label>{isRu ? 'VPSPay Server ID (опционально)' : 'VPSPay Server ID (optional)'}</Label>
+              <Input
+                value={vpspayServerIdInput}
+                onChange={(e) => setVpspayServerIdInput(e.target.value)}
+                placeholder="srv-123"
+                className="font-mono text-xs"
+              />
+            </div>
             <div className="flex items-center justify-between rounded-lg border px-3 py-2">
               <Label>{isRu ? 'Активна' : 'Active'}</Label>
               <Switch checked={active} onCheckedChange={setActive} />
@@ -1064,6 +1095,38 @@ export function NodesPage() {
           </SheetHeader>
           <SheetBody>
             {logsNode && <NodeLogViewer nodeId={logsNode.id} />}
+          </SheetBody>
+        </SheetContent>
+      </Sheet>
+
+      {/* VPSPay Control Slide-over Drawer */}
+      <Sheet open={Boolean(vpsNode)} onOpenChange={(o) => !o && setVpsNode(null)}>
+        <SheetContent size="2xl">
+          <SheetHeader>
+            <SheetTitle className="flex items-center gap-2">
+              <Power className="h-4 w-4 text-primary" />
+              <span>{vpsNode?.name}</span>
+              {vpsNode?.vpspayServerId && (
+                <Badge variant="outline" className="font-mono text-xs">
+                  {vpsNode.vpspayServerId}
+                </Badge>
+              )}
+            </SheetTitle>
+            <SheetDescription>
+              {isRu
+                ? 'Питание, трафик, продление, SSH-доступ и переустановка ОС через VPSPay API.'
+                : 'Hypervisor power, traffic quota, renewal, SSH credentials, and OS lifecycle via VPSPay API.'}
+            </SheetDescription>
+          </SheetHeader>
+          <SheetBody>
+            {vpsNode && (
+              <VpsPayServerPanel
+                node={vpsNode}
+                serverId={vpsNode.vpspayServerId}
+                isRu={isRu}
+                onLinked={(sid) => setVpsNode((prev) => (prev ? { ...prev, vpspayServerId: sid } : prev))}
+              />
+            )}
           </SheetBody>
         </SheetContent>
       </Sheet>

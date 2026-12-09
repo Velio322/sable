@@ -83,6 +83,7 @@ fn protocol_offset(proto: Protocol) -> u16 {
         Protocol::Anytls => 800,
         Protocol::Shadowtls => 900,
         Protocol::Tgweb => 1000,
+        Protocol::Sable => 1100,
     }
 }
 

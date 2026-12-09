@@ -75,6 +75,11 @@ pub fn rules_for_inbound(ib: &InboundConfig) -> Vec<FirewallRule> {
     let comment = safe_comment(&ib.tag);
     match ib.protocol {
         Protocol::Tgweb => Vec::new(),
+        Protocol::Sable => vec![FirewallRule {
+            port: ib.port.to_string(),
+            proto: "tcp",
+            comment,
+        }],
         Protocol::Tuic => vec![FirewallRule {
             port: ib.port.to_string(),
             proto: "udp",

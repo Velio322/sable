@@ -52,6 +52,9 @@ import type {
   TorrentBlockerReport,
   TrafficChartPoint,
   User,
+  VpsPayConfig,
+  VpsPayConnectionResponse,
+  VpsPayServerItem,
   WarpConfig,
   WebhookItem,
 } from '@/types';
@@ -2124,6 +2127,84 @@ export const tmaApi = {
     const { data } = await axios.post('/api/v1/tma/report-isp', payload, {
       headers: { Authorization: `Bearer ${tmaToken}` },
     });
+    return data;
+  },
+};
+
+export const vpspayApi = {
+  getConfig: async (): Promise<VpsPayConfig> => {
+    const { data } = await api.get<VpsPayConfig>('/vpspay/config');
+    return data;
+  },
+  saveConfig: async (payload: { token: string; verify?: boolean }): Promise<VpsPayConfig> => {
+    const { data } = await api.put<VpsPayConfig>('/vpspay/config', payload);
+    return data;
+  },
+  deleteConfig: async (): Promise<void> => {
+    await api.delete('/vpspay/config');
+  },
+  check: async (): Promise<{ ok: boolean; lastCheckedAt?: string; data: Record<string, unknown> }> => {
+    const { data } = await api.post('/vpspay/check');
+    return data;
+  },
+  getAccount: async (): Promise<{ ok: boolean; data: Record<string, unknown> }> => {
+    const { data } = await api.get('/vpspay/account');
+    return data;
+  },
+  listServers: async (): Promise<{ ok: boolean; servers: VpsPayServerItem[]; raw: unknown }> => {
+    const { data } = await api.get('/vpspay/servers');
+    return data;
+  },
+  autoLink: async (): Promise<{ ok: boolean; count: number; matched: Array<{ nodeId: string; nodeName: string; vpspayServerId: string }> }> => {
+    const { data } = await api.post('/vpspay/auto-link');
+    return data;
+  },
+  linkNode: async (nodeId: string, vpspayServerId: string | null): Promise<{ ok: boolean; nodeId: string; vpspayServerId: string | null }> => {
+    const { data } = await api.put(`/vpspay/nodes/${nodeId}/link`, { vpspayServerId });
+    return data;
+  },
+  getServer: async (serverId: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.get(`/vpspay/servers/${encodeURIComponent(serverId)}`);
+    return data;
+  },
+  getStatus: async (serverId: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.get(`/vpspay/servers/${encodeURIComponent(serverId)}/status`);
+    return data;
+  },
+  getTraffic: async (serverId: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.get(`/vpspay/servers/${encodeURIComponent(serverId)}/traffic`);
+    return data;
+  },
+  getConnection: async (serverId: string): Promise<VpsPayConnectionResponse> => {
+    const { data } = await api.get<VpsPayConnectionResponse>(`/vpspay/servers/${encodeURIComponent(serverId)}/connection`);
+    return data;
+  },
+  listOs: async (serverId: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.get(`/vpspay/servers/${encodeURIComponent(serverId)}/os`);
+    return data;
+  },
+  power: async (serverId: string, action: 'start' | 'stop' | 'restart'): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/power`, { action });
+    return data;
+  },
+  changePassword: async (serverId: string, password: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/password`, { password });
+    return data;
+  },
+  rename: async (serverId: string, name: string): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/name`, { name });
+    return data;
+  },
+  reinstall: async (serverId: string, payload: { os: number; confirmServerId: string }): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/reinstall`, payload);
+    return data;
+  },
+  renew: async (serverId: string, months: 1 | 3 | 6 | 12): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/renew`, { months });
+    return data;
+  },
+  setAutoRenew: async (serverId: string, enabled: boolean): Promise<Record<string, unknown>> => {
+    const { data } = await api.post(`/vpspay/servers/${encodeURIComponent(serverId)}/auto-renew`, { enabled });
     return data;
   },
 };

@@ -69,6 +69,7 @@ struct CreateNodeReq {
     city: Option<String>,
     isp: Option<String>,
     tags: Option<Vec<String>>,
+    vpspay_server_id: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -84,6 +85,7 @@ struct UpdateNodeReq {
     isp: Option<Option<String>>,
     tags: Option<Vec<String>>,
     active: Option<bool>,
+    vpspay_server_id: Option<Option<String>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -149,6 +151,7 @@ fn node_row_to_json(r: &sqlx::postgres::PgRow, include_secret: bool) -> AppResul
         "apiMode": r.try_get::<String, _>("apiMode").unwrap_or_else(|_| "ws".to_string()),
         "mtlsFingerprint": r.try_get::<Option<String>, _>("mtlsFingerprint").ok().flatten(),
         "mtlsExpiresAt": mtls_exp.map(|d| crate::db::ts::format_iso(&d)),
+        "vpspayServerId": r.try_get::<Option<String>, _>("vpspayServerId").ok().flatten(),
         "active": r.try_get::<bool, _>("active")?,
         "createdAt": crate::db::ts::format_iso(&created),
         "updatedAt": crate::db::ts::format_iso(&updated),
@@ -171,7 +174,7 @@ async fn list(
                   "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload",
                   "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch,
                   features, COALESCE(tags, '{}') AS tags,
-                  "mtlsFingerprint", "mtlsExpiresAt", active, "createdAt", "updatedAt"
+                  "mtlsFingerprint", "mtlsExpiresAt", "vpspayServerId", active, "createdAt", "updatedAt"
            FROM "Node" WHERE 1=1"#,
     );
     if let Some(ref st) = q.status.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
@@ -277,7 +280,7 @@ async fn get_one(
                   "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload",
                   "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch,
                   features, COALESCE(tags, '{}') AS tags,
-                  "mtlsFingerprint", "mtlsExpiresAt", active, "createdAt", "updatedAt"
+                  "mtlsFingerprint", "mtlsExpiresAt", "vpspayServerId", active, "createdAt", "updatedAt"
            FROM "Node" WHERE id = $1"#,
     )
     .bind(&id)
@@ -349,11 +352,17 @@ async fn create(
     let now = crate::db::now();
     let secret_hash = sha256_hex(&secret);
     let tags = body.tags.unwrap_or_default();
+    let vpspay_server_id = match body.vpspay_server_id {
+        Some(ref s) if !s.trim().is_empty() => {
+            Some(crate::services::vpspay::validate_server_id(s)?.to_string())
+        }
+        _ => None,
+    };
 
     let r = sqlx::query(
-        r#"INSERT INTO "Node" (id, name, host, port, "apiPort", secret, "secretHash", country, city, isp, tags, active, "createdAt", "updatedAt")
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, true, $12, $12)
-           RETURNING id, name, host, port, "apiPort", secret, "apiMode", country, city, isp, status, "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload", "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch, features, COALESCE(tags, '{}') AS tags, "mtlsFingerprint", "mtlsExpiresAt", active, "createdAt", "updatedAt""#,
+        r#"INSERT INTO "Node" (id, name, host, port, "apiPort", secret, "secretHash", country, city, isp, tags, "vpspayServerId", active, "createdAt", "updatedAt")
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, true, $13, $13)
+           RETURNING id, name, host, port, "apiPort", secret, "apiMode", country, city, isp, status, "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload", "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch, features, COALESCE(tags, '{}') AS tags, "mtlsFingerprint", "mtlsExpiresAt", "vpspayServerId", active, "createdAt", "updatedAt""#,
     )
     .bind(&id)
     .bind(body.name.trim())
@@ -366,6 +375,7 @@ async fn create(
     .bind(&body.city)
     .bind(&body.isp)
     .bind(&tags)
+    .bind(&vpspay_server_id)
     .bind(now)
     .fetch_one(&state.db)
     .await?;
@@ -424,7 +434,7 @@ async fn update(
     valid_id(&id)?;
 
     let ex = sqlx::query(
-        r#"SELECT name, host, port, "apiPort", secret, "secretHash", country, city, isp, COALESCE(tags, '{}') AS tags, active
+        r#"SELECT name, host, port, "apiPort", secret, "secretHash", country, city, isp, COALESCE(tags, '{}') AS tags, "vpspayServerId", active
            FROM "Node" WHERE id = $1"#,
     )
     .bind(&id)
@@ -443,15 +453,22 @@ async fn update(
         Some(ref s) => check_secret(s)?,
         None => ex.try_get("secret")?,
     };
+    let vpspay_server_id: Option<String> = match body.vpspay_server_id {
+        Some(Some(ref s)) if !s.trim().is_empty() => {
+            Some(crate::services::vpspay::validate_server_id(s)?.to_string())
+        }
+        Some(_) => None,
+        None => ex.try_get("vpspayServerId").ok().flatten(),
+    };
     let secret_hash = sha256_hex(&secret);
     let now = crate::db::now();
 
     let r = sqlx::query(
         r#"UPDATE "Node"
            SET name = $2, host = $3, port = $4, "apiPort" = $5, secret = $6, "secretHash" = $7,
-               country = $8, city = $9, isp = $10, tags = $11, active = $12, "updatedAt" = $13
+               country = $8, city = $9, isp = $10, tags = $11, "vpspayServerId" = $12, active = $13, "updatedAt" = $14
            WHERE id = $1
-           RETURNING id, name, host, port, "apiPort", secret, "apiMode", country, city, isp, status, "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload", "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch, features, COALESCE(tags, '{}') AS tags, "mtlsFingerprint", "mtlsExpiresAt", active, "createdAt", "updatedAt""#,
+           RETURNING id, name, host, port, "apiPort", secret, "apiMode", country, city, isp, status, "lastCheckAt", "lastPingMs", uptime, version, "cpuUsage", "memUsage", "netUpload", "netDownload", "xrayVersion", "singboxVersion", "naiveVersion", "mieruVersion", "telemtVersion", arch, features, COALESCE(tags, '{}') AS tags, "mtlsFingerprint", "mtlsExpiresAt", "vpspayServerId", active, "createdAt", "updatedAt""#,
     )
     .bind(&id)
     .bind(body.name.unwrap_or_else(|| ex.try_get("name").unwrap_or_default()))
@@ -464,6 +481,7 @@ async fn update(
     .bind(body.city.unwrap_or_else(|| ex.try_get("city").ok().flatten()))
     .bind(body.isp.unwrap_or_else(|| ex.try_get("isp").ok().flatten()))
     .bind(body.tags.unwrap_or_else(|| ex.try_get("tags").unwrap_or_default()))
+    .bind(vpspay_server_id)
     .bind(body.active.unwrap_or_else(|| ex.try_get("active").unwrap_or(true)))
     .bind(now)
     .fetch_one(&state.db)

@@ -19,5 +19,6 @@ pub mod scheduler;
 pub mod sni_probe;
 pub mod telegram;
 pub mod traffic_batcher;
+pub mod vpspay;
 pub mod webhook;
 pub mod xray_studio;

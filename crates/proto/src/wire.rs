@@ -48,6 +48,9 @@ pub enum Protocol {
     /// Telegram WEB proxy (`tg://webproxy`) served by `telemt` behind a TLS terminator.
     #[serde(rename = "TGWEB")]
     Tgweb,
+    /// Built-in Sable Core (`sable://`) ShortFlow & anti-TSPU proxy protocol.
+    #[serde(rename = "SABLE")]
+    Sable,
 }
 
 impl Protocol {
@@ -65,6 +68,7 @@ impl Protocol {
             Self::Anytls => "ANYTLS",
             Self::Shadowtls => "SHADOWTLS",
             Self::Tgweb => "TGWEB",
+            Self::Sable => "SABLE",
         }
     }
 
@@ -82,6 +86,7 @@ impl Protocol {
             Self::Anytls => "AnyTLS",
             Self::Shadowtls => "ShadowTLS",
             Self::Tgweb => "Telegram WEB",
+            Self::Sable => "Sable Core",
         }
     }
 
@@ -95,8 +100,8 @@ impl Protocol {
         protocol
     }
 
-    /// All 11 protocol variants in canonical order.
-    pub const ALL: [Self; 11] = [
+    /// All 12 protocol variants in canonical order.
+    pub const ALL: [Self; 12] = [
         Self::Vless,
         Self::Vmess,
         Self::Trojan,
@@ -108,6 +113,7 @@ impl Protocol {
         Self::Anytls,
         Self::Shadowtls,
         Self::Tgweb,
+        Self::Sable,
     ];
 }
 
@@ -134,6 +140,7 @@ impl FromStr for Protocol {
             "anytls" | "any-tls" => Ok(Self::Anytls),
             "shadowtls" | "shadow-tls" => Ok(Self::Shadowtls),
             "tgweb" | "telegram-web" | "telegramweb" => Ok(Self::Tgweb),
+            "sable" | "sable-core" | "sablecore" => Ok(Self::Sable),
             _ => Err(WireError::UnknownProtocol(s.to_string())),
         }
     }

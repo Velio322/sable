@@ -555,7 +555,7 @@ pub(crate) fn singbox_outbound(e: &SubEntry, uname: &str) -> Result<Option<Value
             out.insert("tls".into(), singbox_naive_tls(e));
             Ok(Some(Value::Object(out)))
         }
-        Protocol::Mieru | Protocol::Tgweb => Ok(None),
+        Protocol::Mieru | Protocol::Tgweb | Protocol::Sable => Ok(None),
     }
 }
 

@@ -58,6 +58,30 @@ enum Command {
     },
     /// Generate cryptographically random secrets for .env configuration.
     GenSecrets,
+    /// Run built-in Sable Core anti-TSPU server (invoked by the node agent).
+    SableServer {
+        /// Path to Sable ServerConfig JSON file.
+        #[arg(long, value_name = "PATH")]
+        config: PathBuf,
+    },
+    /// Run built-in Sable Core client (SOCKS5 / HTTP CONNECT -> encrypted ShortFlow carriers).
+    SableClient {
+        /// Connection URI (sable://<secret>@<host>:<port>?pk=...).
+        #[arg(long)]
+        uri: Option<String>,
+        /// Path to JSON ClientConfig file.
+        #[arg(long)]
+        config: Option<PathBuf>,
+        /// Local SOCKS5 listen address.
+        #[arg(long, default_value = "127.0.0.1:1080")]
+        socks: String,
+        /// Optional local HTTP CONNECT proxy listen address.
+        #[arg(long)]
+        http: Option<String>,
+        /// Run handshake + Ping/Pong test against server and exit.
+        #[arg(long)]
+        test: bool,
+    },
 }
 
 #[derive(Debug, Subcommand)]
@@ -260,6 +284,56 @@ async fn main() -> Result<()> {
             println!("ENCRYPTION_KEY={}", random_hex(32));
             println!("METRICS_TOKEN={}", random_hex(24));
             Ok(())
+        }
+        Command::SableServer { config } => {
+            let raw = std::fs::read_to_string(&config)
+                .with_context(|| format!("failed to read sable server config '{}'", config.display()))?;
+            let cfg: sable_core::config::ServerConfig = serde_json::from_str(&raw)
+                .context("invalid sable server config JSON")?;
+            let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                stop.notify_waiters();
+            });
+            sable_core::server::run_server(cfg, shutdown).await
+        }
+        Command::SableClient {
+            uri,
+            config,
+            socks,
+            http,
+            test,
+        } => {
+            let mut cfg = if let Some(u) = uri {
+                sable_core::config::ClientConfig::from_uri(&u)?
+            } else if let Some(p) = config {
+                let raw = std::fs::read_to_string(&p)?;
+                serde_json::from_str(&raw)?
+            } else {
+                anyhow::bail!("Provide --uri or --config");
+            };
+            cfg.socks_listen = Some(socks);
+            cfg.http_listen = http;
+            if test {
+                let rtt = sable_core::client::self_test(&cfg).await?;
+                println!(
+                    "OK: connected to {}:{} via sable-core ({} / {}), RTT={}ms",
+                    cfg.server_host,
+                    cfg.server_port,
+                    cfg.mode.as_str(),
+                    cfg.obfs.as_str(),
+                    rtt
+                );
+                return Ok(());
+            }
+            let shutdown = std::sync::Arc::new(tokio::sync::Notify::new());
+            let stop = shutdown.clone();
+            tokio::spawn(async move {
+                let _ = tokio::signal::ctrl_c().await;
+                stop.notify_waiters();
+            });
+            sable_core::client::run_client(cfg, shutdown).await
         }
     }
 }

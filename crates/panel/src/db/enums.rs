@@ -19,6 +19,7 @@ pub enum DbProtocol {
     Anytls,
     Shadowtls,
     Tgweb,
+    Sable,
 }
 
 impl From<DbProtocol> for Protocol {
@@ -35,6 +36,7 @@ impl From<DbProtocol> for Protocol {
             DbProtocol::Anytls => Self::Anytls,
             DbProtocol::Shadowtls => Self::Shadowtls,
             DbProtocol::Tgweb => Self::Tgweb,
+            DbProtocol::Sable => Self::Sable,
         }
     }
 }
@@ -53,6 +55,7 @@ impl From<Protocol> for DbProtocol {
             Protocol::Anytls => Self::Anytls,
             Protocol::Shadowtls => Self::Shadowtls,
             Protocol::Tgweb => Self::Tgweb,
+            Protocol::Sable => Self::Sable,
         }
     }
 }

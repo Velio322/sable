@@ -7,6 +7,7 @@ license.workspace = true
 
 [dependencies]
 mypanel-proto.workspace = true
+sable-core.workspace = true
 tokio.workspace = true
 tokio-util.workspace = true
 axum.workspace = true

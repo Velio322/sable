@@ -2649,6 +2649,7 @@ dependencies = [
  "reqwest",
  "rustls",
  "rustls-pemfile",
+ "sable-core",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -2701,6 +2702,7 @@ dependencies = [
  "rust_decimal",
  "rustls",
  "rustls-pemfile",
+ "sable-core",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -2758,6 +2760,8 @@ dependencies = [
  "mypanel-panel",
  "mypanel-proto",
  "rand 0.8.8",
+ "sable-core",
+ "serde_json",
  "tokio",
  "tracing",
  "tracing-subscriber",
@@ -3854,6 +3858,30 @@ name = "ryu"
 version = "1.0.23"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9774ba4a74de5f7b1c1451ed6cd5285a32eddb5cccb8cc655a4e50009e06477f"
+
+[[package]]
+name = "sable-core"
+version = "4.0.0"
+dependencies = [
+ "anyhow",
+ "base64 0.22.1",
+ "chacha20poly1305",
+ "clap",
+ "dashmap",
+ "hmac 0.12.1",
+ "libc",
+ "rand 0.8.8",
+ "serde",
+ "serde_json",
+ "sha2 0.10.9",
+ "subtle",
+ "thiserror 2.0.21",
+ "tokio",
+ "tracing",
+ "tracing-subscriber",
+ "url",
+ "x25519-dalek",
+]
 
 [[package]]
 name = "salsa20"

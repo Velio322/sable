@@ -346,6 +346,23 @@ const INBOUND_PRESETS: Array<{
     }),
   },
   {
+    id: 'sable-shortflow-hetzner',
+    protocol: 'SABLE',
+    label: 'Sable Core — ShortFlow Anti-16KB (Hetzner/DPI direct bypass)',
+    apply: () => ({
+      protocol: 'SABLE',
+      tag: 'SABLE_DIRECT',
+      port: '8443',
+      listen: '0.0.0.0',
+      sableMode: 'short-tcp',
+      sableMaxCarrierBytes: '10500',
+      sableObfs: 'tls-fake',
+      sableDecoySni: 'www.google.com',
+      sableSplitBytes: '4',
+      sableServerMss: '128',
+    }),
+  },
+  {
     id: 'naive-https-acme',
     protocol: 'NAIVEPROXY',
     label: 'NaiveProxy - HTTPS + Let\'s Encrypt (set domain + email)',

@@ -13,7 +13,8 @@ export type ProtocolIconKey =
   | 'tuic'
   | 'anytls'
   | 'shadowtls'
-  | 'tgweb';
+  | 'tgweb'
+  | 'sable';
 
 export type SpecTone = 'default' | 'accent' | 'emerald' | 'amber' | 'muted';
 
@@ -142,6 +143,13 @@ const PROTOCOL_THEMES: Record<Protocol, ProtocolVisualTheme> = {
     iconBoxClass: 'border-blue-500/30 bg-blue-500/12 text-blue-600 dark:text-blue-400',
     accentTextClass: 'text-blue-600 dark:text-blue-400',
   },
+  SABLE: {
+    railClass: 'bg-teal-400 shadow-[0_0_12px_rgba(45,212,191,0.55)]',
+    cardHoverClass: 'hover:border-teal-500/45',
+    headerWashClass: 'from-teal-500/10 via-transparent to-transparent',
+    iconBoxClass: 'border-teal-500/30 bg-teal-500/12 text-teal-600 dark:text-teal-400',
+    accentTextClass: 'text-teal-600 dark:text-teal-400',
+  },
 };
 
 function getCoreDisplayLabel(protocol: Protocol): string {
@@ -157,6 +165,8 @@ function getCoreDisplayLabel(protocol: Protocol): string {
       return 'Mieru (mita)';
     case 'telemt':
       return 'telemt';
+    case 'sable-core':
+      return 'Sable Core';
   }
 }
 
@@ -836,6 +846,46 @@ export function extractProtocolCardMeta(
     if (domain) flags.push({ label: 'Caddy Front', tone: 'accent' });
     if (secretMode === 'dd') flags.push({ label: 'FakeTLS (dd)', tone: 'emerald' });
     searchExtra.push(domain, publicAddr, basePath, carrier, secretMode, fallbackRoot, 'telemt', 'mtproxy');
+  } else if (protocol === 'SABLE') {
+    const mode = asStr(settings.mode, 'short-tcp');
+    const maxBytes = asNum(settings.maxCarrierBytes) ?? 10500;
+    const obfs = asStr(settings.obfs, 'tls-fake');
+    const decoySni = asStr(settings.decoySni ?? settings.sni, 'www.google.com');
+    const splitBytes = asNum(settings.splitBytes) ?? 4;
+    const serverMss = asNum(settings.serverMss) ?? 128;
+
+    icon = 'sable';
+    subtitle = `${mode} · ${maxBytes > 0 ? `${(maxBytes / 1024).toFixed(1)} KB` : 'unlim'} · ${obfs}`;
+
+    specs = [
+      {
+        label: isRu ? 'Режим' : 'Mode',
+        value: mode,
+        mono: true,
+        tone: 'accent',
+      },
+      {
+        label: 'Max Carrier',
+        value: maxBytes > 0 ? `${maxBytes} B` : '∞',
+        mono: true,
+        tone: 'emerald',
+      },
+      {
+        label: 'Obfs / SNI',
+        value: `${obfs} (${decoySni})`,
+        mono: true,
+      },
+      {
+        label: 'Split / MSS',
+        value: `${splitBytes}B / ${serverMss}`,
+        mono: true,
+        tone: 'muted',
+      },
+    ];
+
+    flags.push({ label: 'Anti-16KB', tone: 'emerald' });
+    if (obfs === 'tls-fake') flags.push({ label: 'TLS-Fake', tone: 'accent' });
+    searchExtra.push(mode, obfs, decoySni, 'sable', 'shortflow');
   } else if (protocol === 'ANYTLS') {
     const anySni = asStr(settings.sni);
     const checkInt = asStr(settings.idleSessionCheckInterval, '30s');

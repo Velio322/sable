@@ -67,4 +67,22 @@ describe('inboundFormMapper', () => {
     expect(good.form.tag).toBe('trojan-443');
     expect(good.form.port).toBe('8443');
   });
+
+  it('round-trips SABLE protocol settings into payload', () => {
+    const form = createDefaultInboundForm('node-hz');
+    form.protocol = 'SABLE';
+    form.tag = 'SABLE_DIRECT';
+    form.port = '8443';
+    form.sableMode = 'short-tcp';
+    form.sableMaxCarrierBytes = '10500';
+    form.sableObfs = 'tls-fake';
+    form.sableDecoySni = 'www.google.com';
+    const payload = formToPayload(form);
+    expect(payload.protocol).toBe('SABLE');
+    expect(payload.port).toBe(8443);
+    const settings = payload.settings as Record<string, unknown>;
+    expect(settings.mode).toBe('short-tcp');
+    expect(settings.maxCarrierBytes).toBe(10500);
+    expect(settings.decoySni).toBe('www.google.com');
+  });
 });
